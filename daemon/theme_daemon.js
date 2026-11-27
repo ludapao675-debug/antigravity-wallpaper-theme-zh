@@ -1351,9 +1351,10 @@ function probeCodexPort() {
 
 async function fetchCodexPages() {
     if (process.platform !== 'win32') return [];
-    if (!codexPort && Date.now() - lastCodexProbe > 4000) {
-        lastCodexProbe = Date.now();
+    if (!getInstallTargets().has('codex')) return [];
+    if (!codexPort && Date.now() - lastCodexProbe > 15000) {
         codexPort = probeCodexPort();
+        lastCodexProbe = Date.now();
     }
     if (!codexPort) return [];
     try {
@@ -1370,7 +1371,7 @@ async function scanPages() {
     totalScans++;
     const installTargets = getInstallTargets();
     const codexEnabled = installTargets.has('codex');
-    const codexPages = await fetchCodexPages();
+    const codexPages = codexEnabled ? await fetchCodexPages() : [];
     const info = getPortInfo();
     let agyPages = [];
     if (!info) {

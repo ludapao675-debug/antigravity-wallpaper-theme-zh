@@ -1,6 +1,6 @@
 {
   "WLOP Cosmic": {
-    "concept": "Cosmic Violin & Starlight • High-Contrast Glass",
+    "concept": "宇宙小提琴与星光 • 高对比毛玻璃",
     "primary": "#fbbf24",
     "secondary": "#38bdf8",
     "glow": "rgba(251, 191, 36, 0.28)",
@@ -40,7 +40,7 @@
     "stickerRight": 14
   },
   "Midnight Obsidian": {
-    "concept": "Pure CSS Gradient • Zero-Image Ultra-Light",
+    "concept": "纯 CSS 渐变 • 无图超轻量",
     "primary": "#a78bfa",
     "secondary": "#38bdf8",
     "glow": "rgba(167, 139, 250, 0.24)",

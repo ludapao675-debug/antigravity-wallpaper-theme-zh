@@ -34,20 +34,20 @@
 
   const INPUT_STYLES = {
     'sync': {
-      label: 'Synced Ornament Frame',
-      desc: 'Follows the active theme borders & decorative SVG ornament'
+      label: '同步主题装饰框',
+      desc: '跟随当前主题边框与顶部 SVG 装饰挂件'
     },
     'double_gold': {
-      label: 'Amber Gold Double Border',
-      desc: 'Warm metallic double border with corner filigree'
+      label: '鎏金双线边框',
+      desc: '暖金色金属双边框搭配边角花纹'
     },
     'glass': {
-      label: 'Translucent Crystal Glass',
-      desc: 'Lets more of your background artwork shine through'
+      label: '通透水晶玻璃',
+      desc: '更高透明度，充分透出背景壁纸'
     },
     'minimal': {
-      label: 'Minimal Clean',
-      desc: 'Sleek subtle border without top decorative stickers'
+      label: '极简纯净',
+      desc: '简洁细边框，不显示顶部装饰贴纸'
     }
   };
 
@@ -1892,42 +1892,94 @@
         position: fixed;
         inset: 0;
         z-index: 99999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 32px;
-        background: rgba(4, 6, 12, 0.78);
+        display: block;
+        background: transparent;
+        pointer-events: none;
         backdrop-filter: none;
       `;
 
+      const initW = Math.min(920, Math.max(460, Math.round(window.innerWidth * 0.80)));
+      const initH = Math.min(660, Math.max(340, Math.round(window.innerHeight * 0.78)));
+      const initLeft = Math.max(12, Math.round((window.innerWidth - initW) / 2));
+      const initTop = Math.max(38, Math.min(window.innerHeight - initH - 12, Math.round((window.innerHeight - initH) / 2)));
+
       backdrop.innerHTML = `
-        <div id="agy-custom-theme-modal-dialog" style="background: rgba(16, 12, 11, 0.97); border: 1.2px solid rgba(212, 148, 106, 0.35); border-radius: 18px; width: 95vw; max-width: 1260px; height: 90vh; max-height: 920px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.9), 0 0 32px rgba(224, 142, 85, 0.25); font-family: system-ui, -apple-system, sans-serif;">
-          <div id="agy-custom-theme-modal-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 24px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: rgba(22, 16, 14, 0.85);">
-            <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <span style="font-size: 16.5px; font-weight: 600; color: #f4f4f5; letter-spacing: -0.2px;">Custom Theme Studio</span>
-                <span id="agy-custom-theme-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 9999px; background: rgba(224, 142, 85, 0.2); color: #e08e55; font-weight: 500; border: 1px solid rgba(224, 142, 85, 0.3);">${THEME_KEYS.length} Presets</span>
-              </div>
-              <div style="display: flex; align-items: center; gap: 6px; background: rgba(0, 0, 0, 0.36); padding: 3px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.1);">
-                <button id="agy-tab-we-btn" type="button" style="padding: 5px 13px; border-radius: 7px; border: none; font-size: 12.5px; font-weight: 600; cursor: pointer; background: rgba(224, 142, 85, 0.24); color: #ffffff; transition: all 0.15s ease;">🎬 Wallpaper Engine Gallery</button>
-                <button id="agy-tab-studio-btn" type="button" style="padding: 5px 13px; border-radius: 7px; border: none; font-size: 12.5px; font-weight: 500; cursor: pointer; background: transparent; color: #a1a1aa; transition: all 0.15s ease;">🎨 Theme & UI Controls</button>
+        <div id="agy-custom-theme-modal-dialog" style="position: fixed; left: ${initLeft}px; top: ${initTop}px; width: ${initW}px; height: ${initH}px; min-width: 420px; min-height: 48px; max-width: 96vw; max-height: calc(100vh - 44px); resize: both; pointer-events: auto; -webkit-app-region: no-drag; background: rgba(16, 12, 11, 0.94); border: 1.2px solid rgba(212, 148, 106, 0.35); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82), 0 0 32px rgba(224, 142, 85, 0.25); font-family: system-ui, -apple-system, sans-serif;">
+          <div id="agy-custom-theme-modal-header" title="按住此处可拖动面板位置，拖动右下角可缩放大小" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: rgba(22, 16, 14, 0.88); cursor: move; user-select: none; -webkit-app-region: no-drag;">
+            <div style="display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden;">
+              <span style="font-size: 13px; color: #a1a1aa; cursor: move; flex-shrink: 0;">⋮⋮</span>
+              <span style="font-size: 14px; font-weight: 600; color: #f4f4f5; white-space: nowrap; flex-shrink: 0;">主题工作室</span>
+              <div style="display: flex; align-items: center; gap: 4px; background: rgba(0, 0, 0, 0.36); padding: 2px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); flex-shrink: 0;">
+                <button id="agy-tab-we-btn" type="button" style="padding: 4px 10px; border-radius: 6px; border: none; font-size: 12px; font-weight: 600; cursor: pointer; background: rgba(224, 142, 85, 0.24); color: #ffffff; white-space: nowrap; transition: all 0.15s ease;">🎬 动态壁纸</button>
+                <button id="agy-tab-studio-btn" type="button" style="padding: 4px 10px; border-radius: 6px; border: none; font-size: 12px; font-weight: 500; cursor: pointer; background: transparent; color: #a1a1aa; white-space: nowrap; transition: all 0.15s ease;">🎨 界面设置</button>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <button id="agy-kill-restore-btn" type="button" title="Immediately restore default original Antigravity UI and stop theme daemon for this session" style="padding: 5px 11px; border-radius: 8px; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;">⚡ Restore Original UI</button>
-              <button id="agy-kill-uninstall-btn" type="button" title="Completely kill daemon, unregister sidecar, and restore default Antigravity permanently" style="padding: 5px 11px; border-radius: 8px; background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.5); color: #fca5a5; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;">💀 Kill & Uninstall All</button>
-              <button id="agy-theme-modal-close-btn" type="button" style="background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #d4d4d8; cursor: pointer; width: 30px; height: 30px; border-radius: 8px; font-size: 15px; display: flex; align-items: center; justify-content: center; transition: all 0.15s ease;">✕</button>
+            <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto;">
+              <button id="agy-modal-collapse-btn" type="button" title="收起/展开面板，方便直接看后面 Antigravity 实时效果" style="padding: 4px 9px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;">👁 收起</button>
+              <button id="agy-kill-restore-btn" type="button" title="立即恢复 Antigravity 原始界面，并在本次会话停止主题引擎" style="padding: 4px 9px; border-radius: 7px; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;">⚡ 恢复原版</button>
+              <button id="agy-theme-modal-close-btn" type="button" title="关闭面板 (ESC)" style="background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.55); color: #fecaca; cursor: pointer; width: 28px; height: 28px; border-radius: 7px; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0; transition: all 0.15s ease;">✕</button>
             </div>
           </div>
-          <div id="agy-theme-modal-body" style="flex: 1; overflow-y: auto; height: 100%;"></div>
+          <div id="agy-theme-modal-body" style="flex: 1; min-height: 0; overflow-y: auto;"></div>
         </div>
       `;
 
       document.body.appendChild(backdrop);
 
-      backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) backdrop.style.display = 'none';
-      });
+      const dialog = backdrop.querySelector('#agy-custom-theme-modal-dialog');
+      const header = backdrop.querySelector('#agy-custom-theme-modal-header');
+      const bodyEl = backdrop.querySelector('#agy-theme-modal-body');
+      const collapseBtn = backdrop.querySelector('#agy-modal-collapse-btn');
+      const listenerOpts = window.__AGY_SCROLL_AC__ ? { signal: window.__AGY_SCROLL_AC__.signal } : undefined;
+
+      let dragging = false;
+      let dragOffX = 0;
+      let dragOffY = 0;
+      if (header && dialog) {
+        header.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          if (e.target.closest('button, input, select, textarea, a, label')) return;
+          const rect = dialog.getBoundingClientRect();
+          dragging = true;
+          dragOffX = e.clientX - rect.left;
+          dragOffY = e.clientY - rect.top;
+          e.preventDefault();
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (!dragging) return;
+          const rect = dialog.getBoundingClientRect();
+          const maxLeft = Math.max(0, window.innerWidth - 120);
+          const maxTop = Math.max(36, window.innerHeight - 48);
+          const nextLeft = Math.max(-rect.width + 120, Math.min(maxLeft, e.clientX - dragOffX));
+          const nextTop = Math.max(36, Math.min(maxTop, e.clientY - dragOffY));
+          dialog.style.left = Math.round(nextLeft) + 'px';
+          dialog.style.top = Math.round(nextTop) + 'px';
+        }, listenerOpts);
+        window.addEventListener('mouseup', () => {
+          dragging = false;
+        }, listenerOpts);
+      }
+
+      let isCollapsed = false;
+      let savedHeight = initH + 'px';
+      if (collapseBtn && dialog && bodyEl) {
+        collapseBtn.addEventListener('click', () => {
+          isCollapsed = !isCollapsed;
+          if (isCollapsed) {
+            savedHeight = dialog.style.height || (dialog.getBoundingClientRect().height + 'px');
+            bodyEl.style.display = 'none';
+            dialog.style.height = 'auto';
+            dialog.style.resize = 'none';
+            collapseBtn.textContent = '👁 展开';
+          } else {
+            bodyEl.style.display = 'block';
+            dialog.style.height = savedHeight;
+            dialog.style.resize = 'both';
+            collapseBtn.textContent = '👁 收起';
+          }
+        });
+      }
+
       backdrop.querySelector('#agy-theme-modal-close-btn').addEventListener('click', () => {
         backdrop.style.display = 'none';
       });
@@ -1938,21 +1990,14 @@
           removeCustomTheme();
         });
       }
-      const killUninstallBtn = backdrop.querySelector('#agy-kill-uninstall-btn');
-      if (killUninstallBtn) {
-        killUninstallBtn.addEventListener('click', () => {
-          agyFetchJson(`/api/theme/kill?mode=uninstall`).catch(() => {});
-          removeCustomTheme();
-        });
-      }
       window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && backdrop.style.display !== 'none') {
           backdrop.style.display = 'none';
         }
-      });
+      }, listenerOpts);
     }
 
-    backdrop.style.display = 'flex';
+    backdrop.style.display = 'block';
     const body = backdrop.querySelector('#agy-theme-modal-body');
     renderThemePanels(body);
   }
@@ -1968,41 +2013,41 @@
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; margin-bottom: 14px; border-radius: 12px; border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'};">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <div id="agy-we-cat-bar" style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-              <button type="button" class="agy-we-cat-pill" data-cat="all" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid #f4f4f5; background: rgba(255,255,255,0.16); color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer;">All</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="video" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">Video 60fps</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="scene" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">Scene 4K</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="web" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">Web</button>
+              <button type="button" class="agy-we-cat-pill" data-cat="all" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid #f4f4f5; background: rgba(255,255,255,0.16); color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer;">全部</button>
+              <button type="button" class="agy-we-cat-pill" data-cat="video" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">视频 60fps</button>
+              <button type="button" class="agy-we-cat-pill" data-cat="scene" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">场景 4K</button>
+              <button type="button" class="agy-we-cat-pill" data-cat="web" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">网页</button>
             </div>
-            <span id="agy-we-status" style="font-size: 12px; color: #a1a1aa; margin-left: 4px;">Scanning Steam Workshop...</span>
+            <span id="agy-we-status" style="font-size: 12px; color: #a1a1aa; margin-left: 4px;">正在扫描壁纸目录...</span>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
-              Dim
+              暗度
               <input id="agy-we-dim-slider" type="range" min="15" max="92" value="${st.dimming}" style="width: 82px; cursor: pointer; accent-color: #ffffff; height: 5px;" />
               <span id="agy-we-dim-val" style="min-width: 30px; text-align: right;">${st.dimming}%</span>
             </label>
-            <label title="Auto-pause live video when Antigravity window loses focus to save 100% GPU" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
+            <label title="Antigravity 窗口失去焦点时自动暂停视频，降低 GPU 占用" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
               <input id="agy-we-pause-blur" type="checkbox" ${st.livePauseBlur ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-              Eco Pause
+              失焦节能暂停
             </label>
-            <label title="Enable audio track on video wallpapers" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
+            <label title="开启视频壁纸自带的音频" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
               <input id="agy-we-audio" type="checkbox" ${st.liveAudio ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-              Sound
+              开启原声
             </label>
             <select id="agy-we-sort" style="background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; padding: 5px 8px; color: #f4f4f5; font-size: 12px; cursor: pointer; outline: none;">
-              <option value="newest">Sort: Newest</option>
-              <option value="title">Sort: Name (A–Z)</option>
+              <option value="newest">排序：最新</option>
+              <option value="title">排序：名称 (A–Z)</option>
             </select>
-            <input id="agy-we-search" type="text" placeholder="Search wallpapers..." style="background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 5px 11px; color: #f4f4f5; font-size: 12px; width: 175px; outline: none;" />
-            <button id="agy-we-refresh-btn" type="button" title="Rescan Wallpaper Engine folder for newly downloaded wallpapers" style="padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">↻ Refresh</button>
+            <input id="agy-we-search" type="text" placeholder="搜索壁纸..." style="background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 5px 11px; color: #f4f4f5; font-size: 12px; width: 175px; outline: none;" />
+            <button id="agy-we-refresh-btn" type="button" title="重新扫描壁纸目录以加载新壁纸" style="padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">↻ 刷新</button>
             <button id="agy-we-off-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: ${st.liveWp ? 'rgba(239, 68, 68, 0.16)' : 'rgba(255,255,255,0.08)'}; border: 1px solid ${st.liveWp ? 'rgba(239, 68, 68, 0.4)' : 'rgba(255,255,255,0.16)'}; color: ${st.liveWp ? '#fca5a5' : '#d4d4d8'}; font-size: 12px; cursor: pointer; white-space: nowrap;">
-              ${st.liveWp ? 'Stop Live' : 'Static Mode'}
+              ${st.liveWp ? '停止动态壁纸' : '静态模式'}
             </button>
           </div>
         </div>
         <div style="flex: 1; display: flex; gap: 14px; min-height: 0; overflow: hidden;">
-          <div id="agy-we-grid" style="flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); grid-auto-rows: max-content; gap: 11px; overflow-y: auto; padding-right: 6px;"></div>
-          <aside id="agy-we-inspector" style="width: 326px; flex-shrink: 0; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); background: #1c1d21; padding: 12px 14px 16px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; color: #e4e6eb; box-sizing: border-box;"></aside>
+          <div id="agy-we-grid" style="flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); grid-auto-rows: max-content; gap: 11px; overflow-y: auto; padding-right: 6px;"></div>
+          <aside id="agy-we-inspector" style="width: clamp(220px, 34%, 310px); flex-shrink: 0; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); background: #1c1d21; padding: 12px 14px 16px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; color: #e4e6eb; box-sizing: border-box;"></aside>
         </div>
       </div>
 
@@ -2010,44 +2055,44 @@
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 16px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
             <div>
-              <div style="font-size: 14.5px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">Wallpaper, Pre-Baked Blur & Config</div>
-              <div style="font-size: 12.5px; color: #a1a1aa;">Balance artwork clarity, 120fps pre-baked frosted glass blur, or share config JSON.</div>
+              <div style="font-size: 14.5px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">壁纸、预烘焙毛玻璃与配置</div>
+              <div style="font-size: 12.5px; color: #a1a1aa;">调节背景清晰度、流畅预烘焙毛玻璃模糊度，或导出/导入 JSON 配置。</div>
             </div>
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #d4d4d8; cursor: pointer;">
                 <input id="agy-wp-toggle" type="checkbox" ${st.wpEnabled ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-                Backdrop
+                显示背景
               </label>
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #a1a1aa;">
-                Dim
+                暗度
                 <input id="agy-dim-slider" type="range" min="15" max="92" value="${st.dimming}" style="width: 96px; cursor: pointer; accent-color: #ffffff; height: 5px;" />
                 <span id="agy-dim-val" style="min-width: 32px; text-align: right;">${st.dimming}%</span>
               </label>
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #a1a1aa;">
-                Blur
+                模糊度
                 <input id="agy-blur-slider" type="range" min="0" max="16" value="${st.glassBlur}" style="width: 78px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
                 <span id="agy-blur-val" style="min-width: 30px; text-align: right;">${st.glassBlur}px</span>
               </label>
               <label style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                Custom Image
+                自定义静态图
                 <input id="agy-wp-upload" type="file" accept="image/*" style="display: none;" />
               </label>
               <button id="agy-export-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                Export JSON
+                导出 JSON
               </button>
               <button id="agy-import-toggle" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                Import JSON
+                导入 JSON
               </button>
               <button id="agy-reset-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                Reset
+                重置默认
               </button>
             </div>
           </div>
           <div id="agy-import-box" style="display: none; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);">
-            <textarea id="agy-import-text" rows="3" placeholder='Paste exported theme config JSON here (e.g. {"themeName":"WLOP Cosmic","dimming":45,...})' style="width: 100%; box-sizing: border-box; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 8px; padding: 8px 10px; font-family: monospace; font-size: 12px; resize: vertical;"></textarea>
+            <textarea id="agy-import-text" rows="3" placeholder='在此粘贴导出的主题 JSON 配置（例如 {"themeName":"WLOP Cosmic","dimming":45,...}）' style="width: 100%; box-sizing: border-box; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 8px; padding: 8px 10px; font-family: monospace; font-size: 12px; resize: vertical;"></textarea>
             <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px;">
               <span id="agy-import-msg" style="font-size: 12px; color: #fca5a5;"></span>
-              <button id="agy-import-apply" type="button" style="padding: 5px 12px; border-radius: 7px; background: ${mainTheme.primary}; color: #090d16; font-weight: 600; font-size: 12px; border: none; cursor: pointer;">Apply JSON</button>
+              <button id="agy-import-apply" type="button" style="padding: 5px 12px; border-radius: 7px; background: ${mainTheme.primary}; color: #090d16; font-weight: 600; font-size: 12px; border: none; cursor: pointer;">应用配置</button>
             </div>
           </div>
         </div>
@@ -2055,36 +2100,36 @@
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 14px 20px; margin-bottom: 24px; display: flex; flex-direction: column; gap: 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
             <div>
-              <div style="font-size: 14px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">Chat Avatars (User & AI Agent)</div>
-              <div style="font-size: 12px; color: #a1a1aa;">Profile badges rendered beside chat messages (auto-compressed WebP).</div>
+              <div style="font-size: 14px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">聊天头像（用户与 AI 助手）</div>
+              <div style="font-size: 12px; color: #a1a1aa;">显示在聊天消息旁的头像（自动压缩为 WebP）。</div>
             </div>
             <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div id="agy-user-av-preview" style="width: 30px; height: 30px; border-radius: ${st.avatarRadius}%; border: 1.5px solid ${mainTheme.primary}; background: rgba(255,255,255,0.06) ${effUserAv ? `url('${effUserAv}') center/cover no-repeat` : ''}; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #a1a1aa;">${effUserAv ? '' : 'U'}</div>
                 <label style="padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                  User
+                  用户头像
                   <input id="agy-user-av-upload" type="file" accept="image/*" style="display: none;" />
                 </label>
-                <button id="agy-user-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">Off</button>
+                <button id="agy-user-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">关闭</button>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div id="agy-agent-av-preview" style="width: 30px; height: 30px; border-radius: ${st.avatarRadius}%; border: 1.5px solid ${mainTheme.secondary || mainTheme.primary}; background: rgba(255,255,255,0.06) ${effAgentAv ? `url('${effAgentAv}') center/cover no-repeat` : ''}; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #a1a1aa;">${effAgentAv ? '' : 'AI'}</div>
                 <label style="padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                  Agent
+                  AI 头像
                   <input id="agy-agent-av-upload" type="file" accept="image/*" style="display: none;" />
                 </label>
-                <button id="agy-agent-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">Off</button>
+                <button id="agy-agent-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">关闭</button>
               </div>
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07);">
             <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #a1a1aa;">
-              Size
+              尺寸
               <input id="agy-av-size" type="range" min="22" max="52" value="${st.avatarSize}" style="width: 100px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
               <span id="agy-av-size-val" style="min-width: 34px;">${st.avatarSize}px</span>
             </label>
             <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #a1a1aa;">
-              Corner Radius
+              圆角
               <input id="agy-av-rad" type="range" min="0" max="50" value="${st.avatarRadius}" style="width: 100px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
               <span id="agy-av-rad-val" style="min-width: 34px;">${st.avatarRadius}%</span>
             </label>
@@ -2092,8 +2137,8 @@
         </div>
 
         <div style="margin-bottom: 28px;">
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">User Chat Bubble</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Mix and match bubble frame & ornament independently from the active wallpaper.</div>
+          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">用户聊天气泡</div>
+          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">可独立于当前壁纸，自由混搭气泡边框与装饰挂件。</div>
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
             ${THEME_KEYS.map(name => {
               const th = THEMES[name];
@@ -2107,7 +2152,7 @@
                     <div style="position: relative; width: 192px; height: 46px; padding: 1.2px; border-radius: ${th.isScroll ? '6px' : '12px'}; background: ${th.frameBg}; box-shadow: 0 4px 14px rgba(0,0,0,0.45), 0 0 10px ${th.glow};">
                       <div style="position: relative; width: 100%; height: 100%; background: ${th.bg}; border: ${th.innerBorder || '1px solid ' + th.borderColor}; border-radius: ${th.isScroll ? '4px' : '11px'}; display: flex; align-items: center; padding: 0 16px;">
                         ${th.sticker ? `<div style="position: absolute; top: ${stickerTop}px; right: 8px; width: ${stickerW}px; height: ${stickerH}px; background-image: url('${th.sticker}'); background-size: contain; background-position: ${th.isOrnament ? 'center' : 'bottom center'}; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
-                        <span style="font-size: 13.5px; font-weight: 500; color: ${th.textColor};">Hello ✨</span>
+                        <span style="font-size: 13.5px; font-weight: 500; color: ${th.textColor};">你好 ✨</span>
                       </div>
                     </div>
                   </div>
@@ -2122,8 +2167,8 @@
         </div>
 
         <div style="margin-bottom: 28px;">
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">Composer Style</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Customize the chat input frame without affecting keyboard shortcuts or attachments.</div>
+          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">输入框风格</div>
+          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">自定义聊天输入框外观，不影响快捷键或附件功能。</div>
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
             ${Object.entries(INPUT_STYLES).map(([key, item]) => {
               const isSelected = key === st.inputStyle;
@@ -2139,8 +2184,8 @@
                   <div class="agy-input-preview-outer" style="position: relative; margin-top: 8px; padding: 1.5px; border-radius: 10px; background: ${key === 'double_gold' ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : activeBubbleTh.frameBg};">
                     <div class="agy-input-preview-sticker" style="position: absolute; ${previewStickerStyle} background-image: url('${activeBubbleTh.sticker || ''}'); background-size: contain; background-repeat: no-repeat; display: ${key !== 'minimal' && activeBubbleTh.sticker ? 'block' : 'none'}; pointer-events: none;"></div>
                     <div class="agy-input-preview-inner" style="background: ${previewInnerBg}; border-radius: 9px; padding: 8px 12px; font-size: 12px; color: #a1a1aa; display: flex; justify-content: space-between; align-items: center;">
-                      <span>Ask anything, @ to mention...</span>
-                      <span class="agy-input-preview-turbo" style="color: ${activeBubbleTh.primary}; font-size: 11px;">Send →</span>
+                      <span>输入任何问题，@ 引用上下文...</span>
+                      <span class="agy-input-preview-turbo" style="color: ${activeBubbleTh.primary}; font-size: 11px;">发送 →</span>
                     </div>
                   </div>
                   <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -2157,8 +2202,8 @@
         </div>
 
         <div>
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">Theme Presets (${THEME_KEYS.length})</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Complete backdrop, palette, unified L-glass, and matching ornaments.</div>
+          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">主题预设（${THEME_KEYS.length} 套）</div>
+          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">包含完整背景图、配色方案、L 型毛玻璃与配套挂件。</div>
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
             ${THEME_KEYS.map(name => {
               const th = THEMES[name];
@@ -2383,8 +2428,8 @@
         const json = JSON.stringify(getState(), null, 2);
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard.writeText(json).then(() => {
-            exportBtn.textContent = 'Copied ✓';
-            setTimeout(() => { exportBtn.textContent = 'Export JSON'; }, 1500);
+            exportBtn.textContent = '已复制 ✓';
+            setTimeout(() => { exportBtn.textContent = '导出 JSON'; }, 1500);
           }).catch(() => {
             if (importBox && importText) {
               importBox.style.display = 'flex';
@@ -2410,7 +2455,7 @@
         try {
           const parsed = JSON.parse(importText.value.trim());
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('Config must be a JSON object');
+            throw new Error('配置必须是 JSON 对象');
           }
           const allowed = {};
           const keys = ['themeName', 'bubbleName', 'inputStyle', 'dimming', 'wpEnabled', 'customWp', 'userAvatar', 'agentAvatar', 'glassBlur', 'avatarSize', 'avatarRadius', 'liveWp'];
@@ -2420,7 +2465,7 @@
           applyTheme(allowed);
           renderThemePanels(container);
         } catch (err) {
-          if (importMsg) importMsg.textContent = 'Invalid JSON: ' + err.message;
+          if (importMsg) importMsg.textContent = 'JSON 格式错误：' + err.message;
         }
       });
     }
@@ -2509,8 +2554,8 @@
       const curLive = getState().liveWp;
       if (!curLive || !curLive.id) {
         weInspector.innerHTML = `
-          <div style="font-size: 14px; font-weight: 600; color: #f4f4f5;">Wallpaper Settings</div>
-          <div style="font-size: 12px; color: #9ca3af; line-height: 1.55;">Chọn một hình nền bất kỳ ở danh sách bên trái để hiển thị bảng cấu hình Wallpaper Engine (Thu âm, Màu thanh Taskbar, Âm lượng, Tốc độ, Chuột song song, Căn chỉnh, Vị trí, Lật, Image filter, Tuỳ chỉnh màu & Thuộc tính riêng).</div>
+          <div style="font-size: 14px; font-weight: 600; color: #f4f4f5;">壁纸设置</div>
+          <div style="font-size: 12px; color: #9ca3af; line-height: 1.55;">在左侧壁纸列表中任意点选一张壁纸，即可在此调整音量、播放速度、鼠标视差、填充方式、位置、翻转、滤镜与色彩等参数。</div>
         `;
         return;
       }
@@ -2545,15 +2590,15 @@
       const customValues = (cfg.customValues && typeof cfg.customValues === 'object') ? cfg.customValues : {};
 
       const typeLabel = catalogItem.category === 'scene' || catalogItem.category === 'scene-video'
-        ? 'Scene'
-        : (catalogItem.type === 'video' ? 'Video' : 'Web');
+        ? '场景'
+        : (catalogItem.type === 'video' ? '视频' : '网页');
       const resLabel = catalogItem.resolution || '3840 x 2160 - 4K';
       const sizeLabel = catalogItem.sizeMb || '17 MB';
-      const authorName = catalogItem.author || 'Workshop Creator';
+      const authorName = catalogItem.author || '壁纸作者';
       const subCount = catalogItem.subCount || 120;
       const tags = Array.isArray(catalogItem.tags) && catalogItem.tags.length
-        ? catalogItem.tags
-        : [typeLabel, 'G - All ages', ...(customProps.length ? ['Customizable'] : [])];
+        ? catalogItem.tags.map(tg => tg === 'G - All ages' ? '全年龄' : (tg === 'Customizable' ? '可自定义' : (tg === 'Audio responsive' ? '音频响应' : tg)))
+        : [typeLabel, '全年龄', ...(customProps.length ? ['可自定义'] : [])];
 
       let favMap = {};
       try {
@@ -2604,39 +2649,39 @@
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
             <div style="color: ${weBlue}; font-size: 16px; letter-spacing: 5px; user-select: none;">★★★★★</div>
-            <button id="agy-insp-fav-btn" type="button" title="Yêu thích" style="width: 34px; height: 26px; border-radius: 4px; border: none; background: #2b2d33; color: ${isFav ? '#ef4444' : '#ffffff'}; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">♥</button>
+            <button id="agy-insp-fav-btn" type="button" title="收藏" style="width: 34px; height: 26px; border-radius: 4px; border: none; background: #2b2d33; color: ${isFav ? '#ef4444' : '#ffffff'}; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">♥</button>
           </div>
 
           <div style="display: flex; align-items: center; gap: 5px; position: relative;">
-            <button type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 5px; cursor: default;">✓ Subscribed</button>
-            <button id="agy-insp-steam-btn" type="button" title="Mở trong Steam Workshop" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">❂</button>
-            <button id="agy-insp-menu-btn" type="button" title="Tuỳ chọn thư mục Workshop" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">☰</button>
+            <button type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 5px; cursor: default;">✓ 已加载</button>
+            <button id="agy-insp-steam-btn" type="button" title="在 Steam 创意工坊中打开" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">❂</button>
+            <button id="agy-insp-menu-btn" type="button" title="目录操作" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">☰</button>
             <div id="agy-insp-ctx-menu" style="display: none; position: absolute; right: 0; top: 32px; z-index: 20; background: #25272c; border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.65); min-width: 175px; flex-direction: column; gap: 2px;">
-              <button id="agy-insp-open-dir" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📂 Mở thư mục trong Explorer</button>
-              <button id="agy-insp-copy-id" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📋 Copy Workshop ID (${escapeHtml(catalogItem.id)})</button>
+              <button id="agy-insp-open-dir" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📂 在资源管理器中打开</button>
+              <button id="agy-insp-copy-id" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📋 复制壁纸 ID (${escapeHtml(catalogItem.id)})</button>
             </div>
           </div>
         </div>
 
         <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
-          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">Wallpaper Settings</span>
+          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">壁纸设置</span>
           <div style="flex: 1; height: 1px; background: #26436c;"></div>
-          <button id="agy-insp-reset" type="button" style="padding: 3px 9px; border-radius: 4px; background: #2b2d33; border: none; color: #e4e6eb; font-size: 11.5px; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap;">↻ Mặc định</button>
+          <button id="agy-insp-reset" type="button" style="padding: 3px 9px; border-radius: 4px; background: #2b2d33; border: none; color: #e4e6eb; font-size: 11.5px; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap;">↻ 恢复默认</button>
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 8px;">
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🎙</span><span>Thu âm</span></span>
+            <span class="we-lbl"><span class="we-ico">🎙</span><span>音频响应</span></span>
             <input id="agy-insp-audiorec" class="we-chk" type="checkbox" ${audioRecording ? 'checked' : ''} />
           </label>
 
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🎨</span><span>Màu thanh Taskbar</span></span>
+            <span class="we-lbl"><span class="we-ico">🎨</span><span>主题主色</span></span>
             <input id="agy-insp-schemecolor" type="color" value="${escapeHtml(schemeColor)}" style="width: 38px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.22); border-radius: 4px; background: #141519; cursor: pointer;" />
           </label>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🔊</span><span>Âm lượng</span></span>
+            <span class="we-lbl"><span class="we-ico">🔊</span><span>音量</span></span>
             <div class="we-rng-wrap">
               <input id="agy-insp-vol" class="we-rng" type="range" min="0" max="100" value="${volume}" />
               <span id="agy-insp-vol-val" class="we-num">${volume}</span>
@@ -2644,7 +2689,7 @@
           </div>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">▶</span><span>Tốc độ</span></span>
+            <span class="we-lbl"><span class="we-ico">▶</span><span>播放速度</span></span>
             <div class="we-rng-wrap">
               <input id="agy-insp-speed" class="we-rng" type="range" min="10" max="200" value="${speed}" />
               <span id="agy-insp-speed-val" class="we-num">${speed}</span>
@@ -2652,23 +2697,23 @@
           </div>
 
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🖱</span><span>Chuột song song</span></span>
+            <span class="we-lbl"><span class="we-ico">🖱</span><span>鼠标视差</span></span>
             <input id="agy-insp-parallax" class="we-chk" type="checkbox" ${mouseParallax ? 'checked' : ''} />
           </label>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🖼</span><span>Căn chỉnh</span></span>
+            <span class="we-lbl"><span class="we-ico">🖼</span><span>填充方式</span></span>
             <select id="agy-insp-fit" class="we-sel">
-              <option value="cover" ${fit === 'cover' ? 'selected' : ''}>Cover</option>
-              <option value="none" ${fit === 'none' ? 'selected' : ''}>Center</option>
-              <option value="contain" ${fit === 'contain' ? 'selected' : ''}>Fill (Contain)</option>
-              <option value="fill" ${fit === 'fill' ? 'selected' : ''}>Stretch</option>
-              <option value="free" ${fit === 'free' ? 'selected' : ''}>Free</option>
+              <option value="cover" ${fit === 'cover' ? 'selected' : ''}>铺满裁剪 (Cover)</option>
+              <option value="none" ${fit === 'none' ? 'selected' : ''}>居中原始 (Center)</option>
+              <option value="contain" ${fit === 'contain' ? 'selected' : ''}>完整适应 (Contain)</option>
+              <option value="fill" ${fit === 'fill' ? 'selected' : ''}>拉伸填满 (Stretch)</option>
+              <option value="free" ${fit === 'free' ? 'selected' : ''}>自由定位 (Free)</option>
             </select>
           </div>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">↔</span><span>Vị trí</span></span>
+            <span class="we-lbl"><span class="we-ico">↔</span><span>水平位置</span></span>
             <div class="we-rng-wrap">
               <input id="agy-insp-posx" class="we-rng" type="range" min="0" max="100" value="${posX}" />
               <span id="agy-insp-posx-val" class="we-num">${posX}</span>
@@ -2676,7 +2721,7 @@
           </div>
 
           <div id="agy-insp-posy-row" class="we-row" style="display: ${fit === 'free' ? 'flex' : 'none'};">
-            <span class="we-lbl"><span class="we-ico">↕</span><span>Vị trí dọc</span></span>
+            <span class="we-lbl"><span class="we-ico">↕</span><span>垂直位置</span></span>
             <div class="we-rng-wrap">
               <input id="agy-insp-posy" class="we-rng" type="range" min="0" max="100" value="${posY}" />
               <span id="agy-insp-posy-val" class="we-num">${posY}</span>
@@ -2684,52 +2729,52 @@
           </div>
 
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">⇄</span><span>Lật</span></span>
+            <span class="we-lbl"><span class="we-ico">⇄</span><span>水平翻转</span></span>
             <input id="agy-insp-flip" class="we-chk" type="checkbox" ${flip ? 'checked' : ''} />
           </label>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🫧</span><span>Image filter</span></span>
+            <span class="we-lbl"><span class="we-ico">🫧</span><span>画面滤镜</span></span>
             <select id="agy-insp-imgfilter" class="we-sel">
-              <option value="none" ${imageFilter === 'none' ? 'selected' : ''}>None</option>
-              <option value="pixelate" ${imageFilter === 'pixelate' ? 'selected' : ''}>Pixelate</option>
-              <option value="bilinear" ${imageFilter === 'bilinear' ? 'selected' : ''}>Bilinear</option>
-              <option value="sepia" ${imageFilter === 'sepia' ? 'selected' : ''}>Sepia</option>
-              <option value="grayscale" ${imageFilter === 'grayscale' ? 'selected' : ''}>Grayscale</option>
-              <option value="invert" ${imageFilter === 'invert' ? 'selected' : ''}>Invert</option>
-              <option value="crt" ${imageFilter === 'crt' ? 'selected' : ''}>CRT Boost</option>
+              <option value="none" ${imageFilter === 'none' ? 'selected' : ''}>无</option>
+              <option value="pixelate" ${imageFilter === 'pixelate' ? 'selected' : ''}>像素化</option>
+              <option value="bilinear" ${imageFilter === 'bilinear' ? 'selected' : ''}>双线性平滑</option>
+              <option value="sepia" ${imageFilter === 'sepia' ? 'selected' : ''}>复古棕褐</option>
+              <option value="grayscale" ${imageFilter === 'grayscale' ? 'selected' : ''}>黑白灰度</option>
+              <option value="invert" ${imageFilter === 'invert' ? 'selected' : ''}>反色</option>
+              <option value="crt" ${imageFilter === 'crt' ? 'selected' : ''}>CRT 增强</option>
             </select>
           </div>
 
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span>Hiển thị tuỳ chỉnh màu</span></span>
+            <span class="we-lbl"><span>显示色彩调节</span></span>
             <input id="agy-insp-color-toggle" class="we-chk" type="checkbox" ${showColor ? 'checked' : ''} />
           </label>
 
           <div id="agy-insp-color-box" style="display: ${showColor ? 'flex' : 'none'}; flex-direction: column; gap: 7px; padding: 8px 10px; border-radius: 6px; background: #151619; border: 1px solid rgba(255,255,255,0.07);">
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">☀</span><span>Độ sáng</span></span>
+              <span class="we-lbl"><span class="we-ico">☀</span><span>亮度</span></span>
               <div class="we-rng-wrap">
                 <input id="agy-insp-brs" class="we-rng" type="range" min="50" max="150" value="${brs}" />
                 <span id="agy-insp-brs-val" class="we-num">${brs}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">◑</span><span>Độ tương phản</span></span>
+              <span class="we-lbl"><span class="we-ico">◑</span><span>对比度</span></span>
               <div class="we-rng-wrap">
                 <input id="agy-insp-con" class="we-rng" type="range" min="50" max="150" value="${con}" />
                 <span id="agy-insp-con-val" class="we-num">${con}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">💧</span><span>Độ bão hoà</span></span>
+              <span class="we-lbl"><span class="we-ico">💧</span><span>饱和度</span></span>
               <div class="we-rng-wrap">
                 <input id="agy-insp-sat" class="we-rng" type="range" min="0" max="200" value="${sat}" />
                 <span id="agy-insp-sat-val" class="we-num">${sat}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">🌈</span><span>Đổi tông màu</span></span>
+              <span class="we-lbl"><span class="we-ico">🌈</span><span>色相偏移</span></span>
               <div class="we-rng-wrap">
                 <input id="agy-insp-hue" class="we-rng" type="range" min="0" max="360" value="${hue}" />
                 <span id="agy-insp-hue-val" class="we-num">${hue}</span>
@@ -2790,12 +2835,12 @@
         ` : ''}
 
         <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
-          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">Presets</span>
+          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">壁纸参数预设</span>
           <div style="flex: 1; height: 1px; background: #26436c;"></div>
         </div>
         <div style="display: flex; align-items: center; gap: 6px;">
-          <button id="agy-insp-preset-load" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">📁 Tải</button>
-          <button id="agy-insp-preset-save" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">💾 Lưu</button>
+          <button id="agy-insp-preset-load" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">📁 读取</button>
+          <button id="agy-insp-preset-save" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">💾 保存</button>
         </div>
       `;
 
@@ -3025,8 +3070,8 @@
             const map = JSON.parse(localStorage.getItem('agy_we_presets_v1') || '{}') || {};
             map[catalogItem.id] = latest.settings || {};
             localStorage.setItem('agy_we_presets_v1', JSON.stringify(map));
-            presetSaveBtn.textContent = '✓ Đã lưu';
-            setTimeout(() => { presetSaveBtn.textContent = '💾 Lưu'; }, 1200);
+            presetSaveBtn.textContent = '✓ 已保存';
+            setTimeout(() => { presetSaveBtn.textContent = '💾 保存'; }, 1200);
           } catch (e) {}
         });
       }
@@ -3039,8 +3084,8 @@
               applyTheme({ liveWp: { ...catalogItem, settings: savedCfg } });
               renderWeInspector();
             } else {
-              presetLoadBtn.textContent = 'Chưa có';
-              setTimeout(() => { presetLoadBtn.textContent = '📁 Tải'; }, 1200);
+              presetLoadBtn.textContent = '暂无记录';
+              setTimeout(() => { presetLoadBtn.textContent = '📁 读取'; }, 1200);
             }
           } catch (e) {}
         });
@@ -3064,7 +3109,7 @@
 
     function updateWeOffButton(activeLive) {
       if (!weOffBtn) return;
-      weOffBtn.textContent = activeLive ? 'Stop Live' : 'Static Mode';
+      weOffBtn.textContent = activeLive ? '停止动态壁纸' : '静态模式';
       weOffBtn.style.background = activeLive ? 'rgba(239, 68, 68, 0.16)' : 'rgba(255,255,255,0.08)';
       weOffBtn.style.borderColor = activeLive ? 'rgba(239, 68, 68, 0.4)' : 'rgba(255,255,255,0.16)';
       weOffBtn.style.color = activeLive ? '#fca5a5' : '#d4d4d8';
@@ -3075,7 +3120,7 @@
       const nVid = weAllItems.filter(x => x.type === 'video').length;
       const nScene = weAllItems.filter(x => x.category === 'scene').length;
       const nWeb = weAllItems.filter(x => x.type === 'web').length;
-      const labels = { all: `All (${nAll})`, video: `Video 60fps (${nVid})`, scene: `Scene 4K (${nScene})`, web: `Web (${nWeb})` };
+      const labels = { all: `全部 (${nAll})`, video: `视频 60fps (${nVid})`, scene: `场景 4K (${nScene})`, web: `网页 (${nWeb})` };
       weCatPills.forEach(p => {
         const c = p.dataset.cat;
         if (labels[c]) p.textContent = labels[c];
@@ -3118,7 +3163,7 @@
       });
 
       if (!list.length) {
-        weGrid.innerHTML = `<div style="grid-column: 1 / -1; padding: 32px; font-size: 13px; color: #a1a1aa; border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; text-align: center;">No matching wallpapers found in this category.</div>`;
+        weGrid.innerHTML = `<div style="grid-column: 1 / -1; padding: 32px; font-size: 13px; color: #a1a1aa; border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; text-align: center;">当前分类下没有匹配的壁纸。</div>`;
         return;
       }
       const codexCache = (typeof window !== 'undefined' && window.__AGY_CODEX_MEDIA_CACHE__) ? window.__AGY_CODEX_MEDIA_CACHE__ : null;
@@ -3128,19 +3173,19 @@
         const prevUrl = it.previewFile
           ? (IS_CODEX ? ((codexCache && codexCache[prevCacheKey]) || '') : buildMediaUrl(it.id, it.previewFile))
           : '';
-        let badgeText = 'VIDEO';
+        let badgeText = '视频';
         let badgeBg = 'rgba(56, 189, 248, 0.32)';
         let badgeColor = '#7dd3fc';
         if (it.category === 'scene-video') {
-          badgeText = 'SCENE 60FPS';
+          badgeText = '场景 60FPS';
           badgeBg = 'rgba(16, 185, 129, 0.34)';
           badgeColor = '#6ee7b7';
         } else if (it.category === 'scene') {
-          badgeText = 'SCENE 4K';
+          badgeText = '场景 4K';
           badgeBg = 'rgba(245, 158, 11, 0.32)';
           badgeColor = '#fcd34d';
         } else if (it.type === 'web') {
-          badgeText = 'WEB';
+          badgeText = '网页';
           badgeBg = 'rgba(168, 85, 247, 0.32)';
           badgeColor = '#d8b4fe';
         }
@@ -3219,23 +3264,23 @@
     const mediaBase = window.__AGY_MEDIA_BASE__ || '';
     function loadWeList(force = false) {
       if (!mediaBase || !weGrid) {
-        if (weStatus) weStatus.textContent = 'Restart theme daemon to enable local Wallpaper Engine media server.';
+        if (weStatus) weStatus.textContent = '请重启主题守护进程以启用本地动态壁纸服务。';
         return;
       }
-      if (weStatus) weStatus.textContent = 'Scanning Wallpaper Engine folder...';
+      if (weStatus) weStatus.textContent = '正在扫描壁纸目录...';
       agyFetchJson(`/api/we/list?${force ? 'refresh=1&' : ''}_t=${Date.now()}`)
         .then(data => {
           weAllItems = Array.isArray(data.items) ? data.items : [];
           updateCatPillCounts();
           if (weStatus) {
             weStatus.textContent = weAllItems.length
-              ? `${weAllItems.length} Workshop wallpapers ready`
-              : (data.workshopDir ? 'No items found in Workshop directory.' : 'Workshop directory not detected.');
+              ? `已就绪 ${weAllItems.length} 个动态壁纸`
+              : (data.workshopDir ? '壁纸目录下未找到可用项目。' : '未检测到壁纸目录。');
           }
           renderWeCards(weSearch ? weSearch.value : '');
         })
         .catch(() => {
-          if (weStatus) weStatus.textContent = 'Could not reach local Wallpaper Engine media server.';
+          if (weStatus) weStatus.textContent = '无法连接本地动态壁纸服务。';
         });
     }
     if (weRefreshBtn) {
@@ -3313,7 +3358,7 @@
       btn.type = 'button';
       btn.className = 'no-drag rounded-md border border-transparent px-2.5 py-1 text-base font-normal leading-none outline-none text-tertiary hover:text-primary cursor-pointer select-none';
       btn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:#fbbf24;background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.28);margin-left:4px;';
-      btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg><span>Custom theme</span>`;
+      btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg><span>自定义主题</span>`;
       menubar.appendChild(btn);
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -3342,7 +3387,7 @@
     btn.style.cssText = 'text-align: left;';
     btn.innerHTML = `
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
-      <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Custom theme</span>
+      <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">自定义主题</span>
     `;
 
     row.parentNode.insertBefore(btn, row.nextSibling);
@@ -3379,7 +3424,7 @@
     btn.style.cssText = 'background: linear-gradient(135deg, #e08e55 0%, #b45309 100%); border: 1px solid rgba(251, 191, 36, 0.4); box-shadow: 0 2px 10px rgba(224, 142, 85, 0.3); margin-top: 8px; margin-bottom: 8px; display: inline-flex; align-items: center; gap: 6px;';
     btn.innerHTML = `
       <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
-      <span>Open Custom Theme Studio</span>
+      <span>打开自定义主题工作室</span>
     `;
 
     targetContainer.parentNode.insertBefore(btn, targetContainer.nextSibling);
