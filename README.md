@@ -12,6 +12,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/screenshots/preview-zh-sakura.jpg" alt="Antigravity 中文版动态壁纸与流金毛玻璃输入框实拍" width="98%" />
+</p>
+
+<p align="center">
   <img src="docs/screenshots/preview-live-wallpaper.webp" alt="Antigravity 4K 动态壁纸主题预览" width="49%" />
   <img src="docs/screenshots/preview-wlop-cosmic.webp" alt="Antigravity WLOP Cosmic 毛玻璃预设预览" width="49%" />
 </p>
