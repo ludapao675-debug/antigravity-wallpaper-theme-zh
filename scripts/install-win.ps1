@@ -1,234 +1,216 @@
+#requires -Version 7.0
+[CmdletBinding(SupportsShouldProcess)]
 param(
-    [switch]$NoStartup,
-    [ValidateSet('', 'antigravity', 'codex', 'both')]
-    [string]$Target = ''
+    [ValidateSet('antigravity')]
+    [string]$Target = 'antigravity',
+
+    [Alias('NoStartup')]
+    [switch]$NoShortcut,
+
+    [switch]$RestoreLegacyShortcuts,
+    [string]$ProfileDirectory = $env:USERPROFILE,
+    [string]$AntigravityPath = (Join-Path $env:LOCALAPPDATA 'Programs/antigravity/Antigravity.exe')
 )
 
 $ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$profileRoot = [IO.Path]::GetFullPath($ProfileDirectory)
+$daemon = Join-Path $repo 'daemon/theme_daemon.js'
+$payload = Join-Path $repo 'dist/theme_payload.js'
+$pluginName = 'antigravity-custom-theme-plugin'
+$sidecarId = "$pluginName/theme-engine"
+$configPath = Join-Path $profileRoot '.gemini/config/config.json'
+$pluginRoot = Join-Path $profileRoot ".gemini/config/plugins/$pluginName"
+$sidecarPath = Join-Path $pluginRoot 'sidecars/theme-engine/sidecar.json'
+$manifestPath = Join-Path $pluginRoot 'plugin.json'
+$marker = Join-Path $pluginRoot '.workshop-enabled.json'
+$preferences = Join-Path $profileRoot ".gemini/antigravity/sidecar_data/$sidecarId/data/theme_config.json"
 
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Split-Path -Parent $ScriptDir
-$DaemonJs = Join-Path $RepoRoot 'daemon\theme_daemon.js'
-$PayloadJs = Join-Path $RepoRoot 'dist\theme_payload.js'
-$BuildPy = Join-Path $RepoRoot 'scripts\build_payload.py'
-$PidFile = Join-Path $RepoRoot 'daemon.pid'
-$VbsPath = Join-Path $RepoRoot 'silent-start.vbs'
-$TargetsFile = Join-Path $RepoRoot '.install-targets.json'
-
-if ([string]::IsNullOrWhiteSpace($Target)) {
-    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-        Write-Host ""
-        Write-Host "Select target app(s) for Custom Theme:" -ForegroundColor Cyan
-        Write-Host "  [1] Antigravity only"
-        Write-Host "  [2] Codex App only (auto-starts shared daemon & enables direct launch)"
-        Write-Host "  [3] Both Antigravity & Codex App (shared daemon, minimal RAM/CPU) [default]"
-        $choice = Read-Host "Enter choice (1/2/3)"
-        switch ($choice.Trim()) {
-            '1' { $Target = 'antigravity' }
-            '2' { $Target = 'codex' }
-            default { $Target = 'both' }
-        }
-    } else {
-        $Target = 'both'
-    }
+function Read-JsonObject([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @{} }
+    $value = Get-Content -LiteralPath $Path -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+    if ($value -isnot [System.Collections.IDictionary]) { throw "Expected a JSON object in $Path" }
+    return $value
 }
 
-$SelectedTargets = switch ($Target.ToLower()) {
-    'antigravity' { @('antigravity') }
-    'codex'       { @('codex') }
-    default       { @('antigravity', 'codex') }
-}
-$TargetsJson = @{ targets = $SelectedTargets } | ConvertTo-Json -Depth 3
-[System.IO.File]::WriteAllText($TargetsFile, $TargetsJson, [System.Text.UTF8Encoding]::new($false))
-Write-Host "[install-win] Configured target(s): $($SelectedTargets -join ', ')"
-
-$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
-if (-not $NodeCmd) {
-    Write-Error "Node.js not found in PATH. Install Node.js >= 22 first."
-}
-$NodeExe = $NodeCmd.Source
-$NodeMajor = [int]((& $NodeExe -p "process.versions.node.split('.')[0]").Trim())
-if ($NodeMajor -lt 22) {
-    Write-Error "Node.js >= 22 is required (found v$NodeMajor at $NodeExe)."
+$changes = [System.Collections.Generic.List[object]]::new()
+function Remember-File([string]$Path) {
+    if ([IO.Directory]::Exists($Path)) { throw "A directory occupies the file path $Path" }
+    $bytes = $null
+    if ([IO.File]::Exists($Path)) { $bytes = [IO.File]::ReadAllBytes($Path) }
+    $changes.Add(@{ path = $Path; bytes = $bytes })
 }
 
-if (-not (Test-Path $PayloadJs)) {
-    $PyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $PyCmd) {
-        $PyCmd = Get-Command python3 -ErrorAction SilentlyContinue
-    }
-    if (-not $PyCmd) {
-        Write-Error "dist/theme_payload.js is missing and Python was not found to build it."
-    }
-    Write-Host "[install-win] Building dist/theme_payload.js..."
-    & $PyCmd.Source $BuildPy
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "build_payload.py failed with exit code $LASTEXITCODE."
-    }
-}
-
-if (Test-Path $PidFile) {
-    $OldPidText = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    $OldPid = 0
-    if ([int]::TryParse(($OldPidText -as [string]), [ref]$OldPid) -and $OldPid -gt 0) {
-        $ExistingProc = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
-        if ($ExistingProc -and $ExistingProc.ProcessName -eq 'node') {
-            Write-Host "[install-win] Stopping existing daemon (PID $OldPid)..."
-            Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 350
-        }
-    }
-    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
-}
-
-# Generate silent-start.vbs dynamically without hardcoding user or Node paths.
-$EscapedNode = $NodeExe.Replace('"', '""')
-$EscapedDaemon = $DaemonJs.Replace('"', '""')
-$VbsContent = @"
-Set WshShell = CreateObject("WScript.Shell")
-WshShell.CurrentDirectory = "$($RepoRoot.Replace('"', '""'))"
-WshShell.Run """$EscapedNode"" ""$EscapedDaemon""", 0, False
-"@
-Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
-
-if (-not $NoStartup) {
-    $StartupDir = [Environment]::GetFolderPath('Startup')
-    $OldShortcutPath = Join-Path $StartupDir 'AntigravityCustomTheme.lnk'
-    if (Test-Path $OldShortcutPath) {
-        Remove-Item $OldShortcutPath -Force -ErrorAction SilentlyContinue
-        Write-Host "[install-win] Removed legacy Windows Startup shortcut: $OldShortcutPath"
-    }
-
-    $WshShell = New-Object -ComObject WScript.Shell
-    $CodexStartupLnk = Join-Path $StartupDir 'CodexCustomTheme.lnk'
-
-    if ($SelectedTargets -contains 'antigravity') {
-        # Register native Antigravity Plugin Sidecar so Antigravity auto-starts the daemon on launch and kills it on exit
-        $PluginRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins\antigravity-custom-theme-plugin'
-        $SidecarDir = Join-Path $PluginRoot 'sidecars\theme-engine'
-        New-Item -ItemType Directory -Path $SidecarDir -Force | Out-Null
-
-        $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-        $PluginJson = @{
-            name = 'antigravity-custom-theme-plugin'
-            description = 'Auto-starts and auto-stops the Antigravity Custom Theme & Live Wallpaper Engine daemon alongside Antigravity.'
-        } | ConvertTo-Json -Depth 4
-        [System.IO.File]::WriteAllText((Join-Path $PluginRoot 'plugin.json'), $PluginJson, $Utf8NoBom)
-
-        $SidecarJson = @{
-            command = 'node'
-            args = @($DaemonJs)
-            restart_policy = 'always'
-            display_name = 'Custom Theme Engine'
-            description = 'Background CDP theme injector and Wallpaper Engine local media server.'
-            has_web_ui = $true
-            ui_config = @{
-                display_name = 'Custom Theme Engine'
-                views = @()
-            }
-        } | ConvertTo-Json -Depth 5
-        [System.IO.File]::WriteAllText((Join-Path $SidecarDir 'sidecar.json'), $SidecarJson, $Utf8NoBom)
-        Write-Host "[install-win] Registered native Antigravity sidecar: $(Join-Path $SidecarDir 'sidecar.json')"
-
-        # Ensure Antigravity shortcuts include --remote-debugging-port=0 (required on Antigravity >= 2.33.0)
-        $AgyShortcuts = @(
-            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Antigravity.lnk'),
-            (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Antigravity.lnk'),
-            (Join-Path $env:USERPROFILE 'Desktop\Antigravity.lnk')
-        )
-        foreach ($LnkPath in $AgyShortcuts) {
-            if (Test-Path $LnkPath) {
-                try {
-                    $Sc = $WshShell.CreateShortcut($LnkPath)
-                    if ($Sc.Arguments -notmatch 'remote-debugging-port') {
-                        $Sc.Arguments = ("--remote-debugging-port=0 " + $Sc.Arguments).Trim()
-                        $Sc.Save()
-                        Write-Host "[install-win] Enabled --remote-debugging-port=0 on shortcut: $LnkPath"
-                    }
-                } catch {}
-            }
-        }
-    }
-
-    if ($SelectedTargets -contains 'codex') {
-        # Register Windows Startup shortcut AND Scheduled Task so shared theme_daemon.js survives subshells & auto-starts at logon
-        $StartupSc = $WshShell.CreateShortcut($CodexStartupLnk)
-        $StartupSc.TargetPath = 'wscript.exe'
-        $StartupSc.Arguments = "`"$VbsPath`""
-        $StartupSc.WorkingDirectory = $RepoRoot
-        $StartupSc.Save()
-        Write-Host "[install-win] Registered Windows Startup for Codex auto-theming: $CodexStartupLnk"
-
-        try {
-            $TaskName = 'AntigravityCodexCustomTheme'
-            $Action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$VbsPath`"" -WorkingDirectory $RepoRoot
-            $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-            $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-            Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
-            Write-Host "[install-win] Registered Scheduled Task: $TaskName"
-        } catch {
-            Write-Warning "[install-win] Scheduled Task registration skipped: $($_.Exception.Message)"
-        }
-
-        # Create/update direct Codex shortcuts (Start Menu & Desktop) with --remote-debugging-port=0
-        $CodexAlias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\chatgpt-desktop.exe'
-        if (Test-Path $CodexAlias) {
-            $CodexShortcuts = @(
-                (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Codex.lnk'),
-                (Join-Path $env:USERPROFILE 'Desktop\Codex.lnk')
-            )
-            foreach ($CodexLnk in $CodexShortcuts) {
-                try {
-                    $Sc = $WshShell.CreateShortcut($CodexLnk)
-                    $Sc.TargetPath = $CodexAlias
-                    $Sc.Arguments = '--remote-debugging-port=0'
-                    $Sc.WorkingDirectory = Split-Path -Parent $CodexAlias
-                    $Sc.Save()
-                    Write-Host "[install-win] Configured direct themed Codex shortcut: $CodexLnk"
-                } catch {}
-            }
-        }
-    } elseif (Test-Path $CodexStartupLnk) {
-        Remove-Item $CodexStartupLnk -Force -ErrorAction SilentlyContinue
-    }
-}
-
-if (Test-Path $PidFile) {
-    $CurPid = 0
-    $CurPidText = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ([int]::TryParse(($CurPidText -as [string]), [ref]$CurPid) -and $CurPid -gt 0) {
-        if (Get-Process -Id $CurPid -ErrorAction SilentlyContinue) {
-            Write-Host "[install-win] Daemon already running via native sidecar (PID $CurPid)."
-            exit 0
-        }
-    }
-}
-
-Write-Host "[install-win] Launching daemon..."
-$StartedViaTask = $false
-if ($SelectedTargets -contains 'codex') {
+function Write-AtomicBytes([string]$Path, [byte[]]$Bytes) {
+    $parent = Split-Path -Parent $Path
+    [void][IO.Directory]::CreateDirectory($parent)
+    $temp = Join-Path $parent ('.workshop-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        Start-ScheduledTask -TaskName 'AntigravityCodexCustomTheme' -ErrorAction Stop
-        $StartedViaTask = $true
-    } catch {}
-}
-if (-not $StartedViaTask) {
-    Start-Process -FilePath 'wscript.exe' -ArgumentList """$VbsPath""" -WorkingDirectory $RepoRoot
-}
-
-for ($i = 0; $i -lt 15; $i++) {
-    Start-Sleep -Milliseconds 250
-    if (Test-Path $PidFile) {
-        $NewPidText = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-        $NewPid = 0
-        if ([int]::TryParse(($NewPidText -as [string]), [ref]$NewPid) -and $NewPid -gt 0) {
-            if (Get-Process -Id $NewPid -ErrorAction SilentlyContinue) {
-                Write-Host "[install-win] Daemon running silently (PID $NewPid)."
-                exit 0
-            }
-        }
+        [IO.File]::WriteAllBytes($temp, $Bytes)
+        [IO.File]::Move($temp, $Path, $true)
+    } finally {
+        [IO.File]::Delete($temp)
     }
 }
 
-Write-Warning "[install-win] Daemon did not write daemon.pid in time. Check $RepoRoot\daemon.log."
-exit 1
+function Write-JsonObject([string]$Path, $Value) {
+    $json = ($Value | ConvertTo-Json -Depth 64) + [Environment]::NewLine
+    Remember-File $Path
+    Write-AtomicBytes $Path ([Text.Encoding]::UTF8.GetBytes($json))
+}
+
+$node = Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$nodeVersion = & $node.Source -p 'process.versions.node.split(".")[0]'
+if ($LASTEXITCODE -ne 0 -or [int]$nodeVersion -lt 22) { throw 'Node.js 22 or newer is required.' }
+if (-not (Test-Path -LiteralPath $daemon -PathType Leaf)) { throw "Theme daemon missing: $daemon" }
+if (-not $NoShortcut -or $RestoreLegacyShortcuts) {
+    if (-not (Test-Path -LiteralPath $AntigravityPath -PathType Leaf)) {
+        throw 'Antigravity was not found. Set -AntigravityPath to its installed executable.'
+    }
+    $info = (Get-Item -LiteralPath $AntigravityPath).VersionInfo
+    $version = $null
+    if ($info.ProductName -ne 'Antigravity' -or
+        -not [version]::TryParse($info.FileVersion, [ref]$version) -or $version -lt [version]'2.36.0') {
+        throw 'Select a Windows Antigravity 2.36.0 or newer executable.'
+    }
+    if ($version.ToString(3) -notin @('2.36.0','2.40.0')) {
+        Write-Warning "This build targets Antigravity 2.36.0 and 2.40.0. Your $version host may have a different interface."
+    }
+}
+if (-not (Test-Path -LiteralPath $payload -PathType Leaf)) {
+    throw 'Build dist/theme_payload.js with python scripts/build_payload.py or use the Windows release ZIP.'
+}
+& $node.Source --check $payload
+if ($LASTEXITCODE -ne 0) { throw 'The built theme script did not pass its syntax check.' }
+
+$config = Read-JsonObject $configPath
+if ($config['sidecars'] -and $config['sidecars'] -isnot [System.Collections.IDictionary]) {
+    throw 'Expected sidecars to be a JSON object in the Antigravity configuration.'
+}
+$previous = Read-JsonObject $sidecarPath
+$previousMarker = Read-JsonObject $marker
+$legacyDaemon = @($previous['args'])[0]
+$legacyConfig = Join-Path $repo 'theme_config.json'
+if ($legacyDaemon -and [IO.Path]::IsPathFullyQualified($legacyDaemon) -and
+    [IO.Path]::GetFileName($legacyDaemon) -eq 'theme_daemon.js' -and
+    [IO.Path]::GetFileName((Split-Path -Parent $legacyDaemon)) -eq 'daemon') {
+    $legacyRoot = Split-Path -Parent (Split-Path -Parent $legacyDaemon)
+    $legacyConfig = Join-Path $legacyRoot 'theme_config.json'
+}
+if ($legacyRoot -and -not $previousMarker['owner'] -and -not $PSBoundParameters.ContainsKey('ProfileDirectory')) {
+    $legacyScript = Join-Path $legacyRoot 'silent-start.vbs'
+    $taskService = Get-Command schtasks.exe -CommandType Application -ErrorAction SilentlyContinue
+    $legacyAutoStart = $false
+    if ($taskService) {
+        $details = & $taskService.Source /Query /TN 'AntigravityCodexCustomTheme' /XML 2>$null | Out-String
+        $legacyAutoStart = $LASTEXITCODE -eq 0 -and
+            [Net.WebUtility]::HtmlDecode($details).Contains($legacyScript, [StringComparison]::OrdinalIgnoreCase)
+    }
+    $startup = [Environment]::GetFolderPath('Startup')
+    foreach ($name in @('AntigravityCustomTheme.lnk', 'CodexCustomTheme.lnk')) {
+        $legacyShortcut = Join-Path $startup $name
+        if (Test-Path -LiteralPath $legacyShortcut -PathType Leaf) {
+            $oldLink = (New-Object -ComObject WScript.Shell).CreateShortcut($legacyShortcut)
+            if ($oldLink.Arguments.Trim().Trim('"') -eq $legacyScript) { $legacyAutoStart = $true }
+        }
+    }
+    if ($legacyAutoStart) {
+        throw 'A prior theme auto-start still points to the old installation. Disable that old startup entry or scheduled task, then retry.'
+    }
+}
+if (-not $PSCmdlet.ShouldProcess($profileRoot, "Register Theme Workshop for $Target")) { return }
+
+try {
+    if (-not (Test-Path -LiteralPath $preferences -PathType Leaf) -and
+        (Test-Path -LiteralPath $legacyConfig -PathType Leaf)) {
+        Write-JsonObject $preferences (Read-JsonObject $legacyConfig)
+    }
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $preferences))
+
+    $roaming = if ($PSBoundParameters.ContainsKey('ProfileDirectory') -or -not $env:APPDATA) {
+        Join-Path $profileRoot 'AppData/Roaming'
+    } else { $env:APPDATA }
+    $programs = Join-Path $roaming 'Microsoft/Windows/Start Menu/Programs'
+
+    $shell = if (-not $NoShortcut -or $RestoreLegacyShortcuts) { New-Object -ComObject WScript.Shell }
+    if ($RestoreLegacyShortcuts) {
+        if (-not $legacyRoot -and $previousMarker['owner'] -ne 'ludapao-theme-workshop') {
+            throw 'No previous Theme Workshop registration was found.'
+        }
+        $standardLinks = @(
+            (Join-Path $programs 'Antigravity.lnk'),
+            (Join-Path $roaming 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/Antigravity.lnk'),
+            (Join-Path $profileRoot 'Desktop/Antigravity.lnk')
+        )
+        foreach ($link in $standardLinks) {
+            if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { continue }
+            $old = $shell.CreateShortcut($link)
+            if (-not $old.TargetPath -or
+                [IO.Path]::GetFullPath($old.TargetPath) -ne [IO.Path]::GetFullPath($AntigravityPath) -or
+                $old.Arguments -notmatch '^--remote-debugging-port=0(?:\s+|$)') { continue }
+            $remaining = $old.Arguments -replace '^--remote-debugging-port=0(?:\s+|$)', ''
+            if ($remaining -match 'remote-debugging-port') { continue }
+            Remember-File $link
+            $old.Arguments = $remaining
+            $old.Save()
+        }
+    }
+
+    $launcherNames = @()
+    if (-not $NoShortcut) {
+        [void][IO.Directory]::CreateDirectory($programs)
+        $name = 'Theme Workshop - Antigravity.lnk'
+        $shortcutPath = Join-Path $programs $name
+        if ((Test-Path -LiteralPath $shortcutPath -PathType Leaf) -and $name -notin @($previousMarker['launchers'])) {
+            throw "A shortcut already occupies $shortcutPath"
+        }
+        Remember-File $shortcutPath
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = [IO.Path]::GetFullPath($AntigravityPath)
+        $shortcut.Arguments = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
+        $shortcut.WorkingDirectory = Split-Path -Parent $AntigravityPath
+        $shortcut.Description = 'Start Antigravity with Theme Workshop'
+        $icon = Join-Path $repo 'assets/workshop.ico'
+        if (Test-Path -LiteralPath $icon -PathType Leaf) { $shortcut.IconLocation = "$icon,0" }
+        $shortcut.Save()
+        $launcherNames += $name
+    }
+
+    $oldLaunchers = @($previousMarker['launchers']) | Where-Object {
+        $_ -in @('Theme Workshop - Antigravity.lnk', 'Theme Workshop - Codex.lnk')
+    }
+    Write-JsonObject (Join-Path $repo '.install-targets.json') @{ targets = @($Target) }
+    Write-JsonObject $manifestPath @{
+        name = $pluginName
+        description = '陆大炮主题工坊 · 动态壁纸、个性配色和专注模式'
+    }
+    Write-JsonObject $sidecarPath @{
+        command = $node.Source
+        args = @($daemon)
+        restart_policy = 'on-failure'
+        display_name = '陆大炮主题工坊'
+        description = '本机主题及壁纸服务'
+        env = @{ AGY_CONFIG_PATH = $preferences; AGY_ENABLE_MARKER = $marker }
+    }
+    if (-not $config['sidecars']) { $config['sidecars'] = @{} }
+    if (-not ($config['sidecars'][$sidecarId] -is [System.Collections.IDictionary])) {
+        $config['sidecars'][$sidecarId] = @{}
+    }
+    $config['sidecars'][$sidecarId]['enabled'] = $true
+    Write-JsonObject $configPath $config
+    Write-JsonObject $marker @{
+        owner = 'ludapao-theme-workshop'
+        daemon = $daemon
+        launchers = @($launcherNames + $oldLaunchers | Select-Object -Unique)
+    }
+} catch {
+    for ($i = $changes.Count - 1; $i -ge 0; $i--) {
+        $prior = $changes[$i]
+        try {
+            if ($null -eq $prior.bytes) { [IO.File]::Delete($prior.path) }
+            else { Write-AtomicBytes $prior.path $prior.bytes }
+        } catch { Write-Warning "Could not restore $($prior.path): $($_.Exception.Message)" }
+    }
+    throw
+}
+Write-Host 'Theme Workshop registered. Start it from the Theme Workshop shortcut after closing any open host window.'

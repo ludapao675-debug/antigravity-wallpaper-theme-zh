@@ -51,11 +51,9 @@
 
 ## Asset Resolution (`scripts/build_payload.py`)
 
-When compiling `dist/theme_payload.js`:
-- Values under `wallpaper`, `sticker`, `cornerSvg`, `userAvatar`, and `agentAvatar` that point to local paths (relative to `themes/`) are inlined into `data:` URIs.
-- `.svg` files become URL-encoded `data:image/svg+xml,...`.
-- Raster images (`.png`, `.jpg`, `.jpeg`, `.webp`) are resized down to max `2560px` (`256px` for `userAvatar`/`agentAvatar`) and converted to WebP (`quality=88`) when Pillow is installed, keeping payload size ~200–600 KB.
-- Leave `wallpaper` as `""` and supply `pureBg` for zero-image gradient presets (e.g. `Midnight Obsidian`).
+The build stages file-backed raster wallpapers in `dist/assets/`. The theme script keeps a reference, and the local media service delivers the image when selected. Small ornaments and avatars are embedded in the script.
+
+With Pillow installed, large images are shrunk down to 2560px and avatars to 256px. Leave `wallpaper` empty and supply `pureBg` for a CSS gradient preset. The Windows ZIP uses these lighter presets and leaves personal media on the user's computer.
 
 ## Antigravity UI Targets Handled by `engine/core.js`
 

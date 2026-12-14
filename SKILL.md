@@ -1,71 +1,14 @@
 ---
 name: antigravity-custom-theme
-description: Use when the user wants to design, customize, install, update, or troubleshoot an Antigravity IDE or Manager visual theme from a wallpaper image, color palette, aesthetic mood, or preset.
+description: Install, configure or troubleshoot Ludapao Theme Workshop for Google Antigravity Desktop on Windows.
 ---
 
-# Antigravity Custom Theme Skill
+# 陆大炮主题工坊
 
-Creates and applies custom glassmorphic themes (4K 60fps Wallpaper Engine live video/web wallpapers, static wallpapers, cohesive palettes, custom composer ornaments, pre-baked glass panels, and split-browser-safe overlays) to Antigravity without modifying application binaries.
+以 [README](README.md) 的版本与安装步骤为准。使用 Windows 发行包时检查 `dist/theme_payload.js` 是否存在。源码检出使用 `python scripts/build_payload.py` 构建本地版本，发布使用 `python scripts/package_release.py`。
 
-## AI Agent Auto-Install Protocol (When User Sends Only This Repo Link)
-
-If the user pastes or shares this repository URL (`https://github.com/nimosocute/antigravity-wallpaper-engine-theme`) with **no prompt or minimal text** (e.g. just the URL, or "install this"), **do not ask what they want to do** — immediately execute this complete installation workflow for them:
-
-1. **Stage Skill into Global Antigravity Skills Directory:**
-   - **Windows (PowerShell):** Clone or copy the repository contents into `$env:USERPROFILE\.gemini\config\skills\antigravity-custom-theme`.
-   - **macOS / Linux (Bash):** Clone or copy the repository contents into `~/.gemini/config/skills/antigravity-custom-theme`.
-2. **Build the Runtime Payload:**
-   - From inside the installed skill directory, run `python scripts/build_payload.py` (or `python3 scripts/build_payload.py`).
-   - Run `node --check dist/theme_payload.js` and `node --check daemon/theme_daemon.js`.
-3. **Choose Target App(s) & Register Auto-Start / Sidecar:**
-   - Supports **Antigravity**, **Codex App (Windows Desktop)**, or **Both** (sharing 1 single `theme_daemon.js`, 1 `dist/theme_payload.js`, and 1 Workshop media cache with zero duplicate processes).
-   - **Windows:** Run `powershell -ExecutionPolicy Bypass -File scripts/install-win.ps1 -Target both` (or `-Target antigravity` / `-Target codex`). Running without `-Target` interactively prompts `1 / 2 / 3`.
-     - `antigravity`: registers the native Antigravity sidecar (`~/.gemini/config/plugins/antigravity-custom-theme-plugin/...`) and patches Antigravity shortcuts with `--remote-debugging-port=0`.
-     - `codex`: registers Windows Startup (`CodexCustomTheme.lnk`), configures Start Menu / Desktop `Codex.lnk` with `--remote-debugging-port=0`, and enables automatic upgrade/attach when Codex App (`ChatGPT.exe`) is opened directly.
-   - **macOS / Linux:** Run `bash scripts/install-unix.sh`.
-   - If the daemon process is killed when a synchronous tool subshell exits on Windows, launch `node daemon/theme_daemon.js` with `IsDaemon: true` so it stays attached for the active session.
-4. **Verify Live via CDP & Report Ready:**
-   - Run `node scripts/verify_cdp.js` and confirm `themeActive: true` and `hasLiveBlurRule: false`.
-   - Tell the user the theme is active and they can open **Custom Theme Studio** anytime via **`✨ Custom theme`** (under `Customizations` in the left sidebar) or by pressing **`Alt + Shift + T`**.
-
-## Repository Layout
-
-- `themes/themes.json` — Theme presets (colors, wallpaper path, SVG ornaments, glass alpha/saturation defaults).
-- `themes/assets/` — Raster wallpapers (`.webp`/`.png`/`.jpg`) and SVG stickers/corner flourishes.
-- `engine/core.js` — Standalone DOM + CSS injection engine (Zero Live Blur, L-glass layout, split-browser hole cutout, composer pill contrast, Wallpaper Engine 60fps live `<video>`/`<iframe>` layer, live theme settings modal via sidebar or `Alt+Shift+T`).
-- `scripts/build_payload.py` — Compiles `themes/themes.json` + `engine/core.js` into gitignored `dist/theme_payload.js` (auto-downscales >2560px rasters to WebP when Pillow is installed).
-- `daemon/theme_daemon.js` — Cross-platform Node.js (>= 22) CDP daemon watching `DevToolsActivePort` and `dist/theme_payload.js`, serving local Wallpaper Engine Workshop (`431960`) Video/Web assets with HTTP 206 `Range` streaming, and auto-exiting when Antigravity closes.
-- `scripts/install-win.ps1`, `scripts/install-unix.sh`, `scripts/uninstall.js`, `scripts/verify_cdp.js` — Native Antigravity sidecar registration, removal, and live CDP verification.
-- `references/theme-schema.md` — Exact `themes.json` schema, contrast rules, and Antigravity selector notes.
-
-## Workflow
-
-1. **Gather aesthetic & inspect image**
-   - Ask briefly for any missing intent only if ambiguous (mood: cozy warm, cyberpunk neon, anime cel, cosmic gold, minimalist pure-CSS gradient, etc.).
-   - If the user provides an image with an unwanted corner watermark/signature, clean/crop it cleanly before staging.
-2. **Design cohesive tokens (Dark or Light Glass)**
-   - Read `references/theme-schema.md` for every `themes.json` key.
-   - Extract dominant & accent colors from the image to populate `primary`, `secondary`, `overlayRgb`, `bg`, `frameBg`, `sidebarBg`, `aiCardBg`, `headerBg`, `inputCardBg`, and `modalBg` with crisp readable contrast.
-   - For bright/daytime/pastel wallpapers, set `"isLight": true` with high-contrast dark ink (`uiTextColor`, `pillTextColor`) and light frosted `aiCardBg`/`overlayRgb`.
-   - When the user wants matching chat avatars (or provides character/themed artwork), also craft or crop square `userAvatar` & `agentAvatar` assets (PNG/WebP or bespoke SVG emblems) and custom `sticker`/`cornerSvg` flourishes.
-3. **Stage assets & edit `themes/themes.json`**
-   - Save wallpaper under `themes/assets/<slug>.webp` (or `.png`), optional SVG stickers/corners, and optional `userAvatar` / `agentAvatar` files under `themes/assets/`.
-   - Add a new entry in `themes/themes.json` referencing `"assets/<filename>"` (keep existing sample presets unless asked to remove them).
-   - Never hardcode personal OS paths (`C:\Users\...`, `/Users/...`, `/home/...`) in JSON, JS, or scripts.
-4. **Compile & syntax-check payload**
-   - Run `python scripts/build_payload.py` (or `python3 scripts/build_payload.py`).
-   - Run `node --check dist/theme_payload.js` to ensure zero syntax issues.
-5. **Run / hot-reload daemon**
-   - **Windows:** `powershell -ExecutionPolicy Bypass -File scripts/install-win.ps1`
-   - **macOS / Linux:** `bash scripts/install-unix.sh` (or `--foreground` for interactive testing)
-   - If the daemon is already running, rebuilding `dist/theme_payload.js` triggers automatic hot-reload via `fs.watch`.
-6. **Verify live via CDP**
-   - Run `node scripts/verify_cdp.js` while Antigravity is open.
-   - Confirm `themeActive: true`, `hasLiveBlurRule: false`, valid `.agy-shell` background, and readable composer pills before reporting success.
-
-## Non-Negotiable Architecture Rules
-
-- **Zero Live Blur:** Never add CSS `backdrop-filter: blur(...)` to `.agy-shell`, `.agy-chat-frame`, or scrollable panes — Electron scrolling drops frames badly under live blur. `engine/core.js` pre-bakes blurred canvas textures (`syncPrebakedGlass`) instead.
-- **Data-Only Theme Authoring:** Add themes in `themes/themes.json` + `themes/assets/`. Leave `engine/core.js` untouched unless Antigravity changes its upstream DOM selectors.
-- **Split Browser Cutout:** Never paint opaque overlays over the right-side browser pane; keep `data-has-browser-hole` + `evenodd` `clip-path` behavior intact so embedded Chromium views stay sharp.
-- **No Personal Data Leakage:** Check modified files for absolute user paths or personal `theme_config.json` state before committing.
+- 确认应用为 Antigravity Windows 桌面端。检查 Node.js 22+ 和 PowerShell 7+，在用户保存工作并关闭应用后安装。
+- 安装使用 `pwsh -NoProfile -File scripts/install-win.ps1`。从 **Theme Workshop - Antigravity** 打开，检查 Plugins 下方的「自定义主题」或 `Alt + Shift + T`。
+- 入口缺失时检查 `daemon.log` 的连接状态。保留本机回环地址、前端来源与主窗口验证。排查时避免公开调试地址和用户配置。
+- 静态轮换需要当前文件夹或收藏夹提供至少两张可读图片。检查来源、间隔、动态壁纸状态及原生预览状态。
+- 卸载使用 `node scripts/uninstall.js`。保留用户设置和媒体文件。

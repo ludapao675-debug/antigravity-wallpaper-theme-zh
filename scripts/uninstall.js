@@ -17,6 +17,87 @@ const { execSync } = require('child_process');
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PID_FILE = path.join(ROOT_DIR, 'daemon.pid');
 const VBS_FILE = path.join(ROOT_DIR, 'silent-start.vbs');
+const PLUGIN_NAME = 'antigravity-custom-theme-plugin';
+const WORKSHOP_OWNER = 'ludapao-theme-workshop';
+const WORKSHOP_LAUNCHERS = new Set(['Theme Workshop - Antigravity.lnk', 'Theme Workshop - Codex.lnk']);
+
+function readJsonObject(file) {
+    try {
+        const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+            throw new Error(`Expected an object in ${file}`);
+        }
+        return value;
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function writeJsonObject(file, value) {
+    const temporary = path.join(path.dirname(file), `.workshop-${process.pid}-${require('crypto').randomUUID()}.tmp`);
+    try {
+        fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
+        fs.renameSync(temporary, file);
+    } finally {
+        unlinkIfPresent(temporary);
+    }
+}
+
+function unlinkIfPresent(file) {
+    try {
+        fs.unlinkSync(file);
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+}
+
+function removeWindowsWorkshop(args) {
+    if (args.length !== 0 && (args.length !== 2 || args[0] !== '--profile-directory' || !args[1])) {
+        throw new Error('Usage: node scripts/uninstall.js [--profile-directory PATH]');
+    }
+    const profile = args.length ? path.resolve(args[1]) : os.homedir();
+    const configDir = path.join(profile, '.gemini', 'config');
+    const plugin = path.join(configDir, 'plugins', PLUGIN_NAME);
+    const marker = path.join(plugin, '.workshop-enabled.json');
+    const state = readJsonObject(marker);
+    if (!state) {
+        console.log('[uninstall] No Theme Workshop registration found.');
+        return;
+    }
+    const configure = path.join(plugin, 'sidecars', 'theme-engine', 'sidecar.json');
+    const daemon = path.join(ROOT_DIR, 'daemon', 'theme_daemon.js').toLowerCase();
+    if (state.owner !== WORKSHOP_OWNER || typeof state.daemon !== 'string' ||
+        path.resolve(state.daemon).toLowerCase() !== daemon) {
+        throw new Error('Run uninstall from the current Theme Workshop installation.');
+    }
+
+    const sidecar = readJsonObject(configure);
+    if (sidecar && (typeof sidecar.args?.[0] !== 'string' || path.resolve(sidecar.args[0]).toLowerCase() !== daemon)) {
+        throw new Error('The registered sidecar belongs to another installation.');
+    }
+    const configFile = path.join(configDir, 'config.json');
+    const config = readJsonObject(configFile);
+    const id = `${PLUGIN_NAME}/theme-engine`;
+    if (config?.sidecars && Object.hasOwn(config.sidecars, id)) {
+        delete config.sidecars[id];
+        writeJsonObject(configFile, config);
+    }
+    unlinkIfPresent(configure);
+    const manifest = path.join(plugin, 'plugin.json');
+    if (readJsonObject(manifest)?.name === PLUGIN_NAME) unlinkIfPresent(manifest);
+
+    const roaming = args.length ? path.join(profile, 'AppData', 'Roaming') :
+        (process.env.APPDATA || path.join(profile, 'AppData', 'Roaming'));
+    const programs = path.join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+    const launchers = Array.isArray(state.launchers) ? state.launchers : [];
+    for (const name of launchers) {
+        if (WORKSHOP_LAUNCHERS.has(name)) unlinkIfPresent(path.join(programs, name));
+    }
+    // Removing this registration marker also lets the theme sidecar release its own UI and exit.
+    unlinkIfPresent(marker);
+    console.log('[uninstall] Theme Workshop registration removed. Your theme and media preferences are retained.');
+}
 
 function resolvePortFile() {
     if (process.env.AGY_PORT_FILE) return process.env.AGY_PORT_FILE;
@@ -212,10 +293,17 @@ async function clearOpenPages() {
 }
 
 async function main() {
+    if (process.platform === 'win32') {
+        removeWindowsWorkshop(process.argv.slice(2));
+        return;
+    }
     removeAutoStart();
     stopDaemon();
     await clearOpenPages();
     console.log('[uninstall] Done. Antigravity theme removed.');
 }
 
-main();
+main().catch(error => {
+    console.error(`[uninstall] ${error.message}`);
+    process.exitCode = 1;
+});

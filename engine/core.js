@@ -4,6 +4,76 @@
   const DEFAULT_THEME_KEY = THEME_KEYS[0] || 'Default';
   const IS_CODEX = typeof location !== 'undefined' && location.protocol === 'app:';
 
+  const previousPanel = document.getElementById('agy-custom-theme-modal-backdrop');
+  const reopenPanel = previousPanel && previousPanel.style.display !== 'none';
+  window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__?.();
+
+  let stopped = false;
+  let nativePreview = false;
+  let state;
+  let activeMedia = null;
+  let mediaError = '';
+  let panelVersion = 0;
+  let disposePanel;
+  let syncThemePanels;
+  let styledShell;
+  let metricsShell;
+  let staticRotationKey = '';
+  let staticRotationTimer;
+  let rotationDue = false;
+  let rotationGeneration = 0;
+  let nativeWallpaperImage;
+  const listeners = new AbortController();
+  const timers = new Set();
+  const frames = new Set();
+  const bridgePending = new Map();
+  const glassCache = new Map();
+  let glassRequest;
+  let glassImage;
+  let glassShell;
+  const storageJson = (key, fallback) => {
+    try {
+      const value = localStorage.getItem(key);
+      return value === null ? fallback : JSON.parse(value);
+    } catch { return fallback; }
+  };
+
+  function later(callback, delay) {
+    if (stopped) return 0;
+    const id = setTimeout(() => {
+      timers.delete(id);
+      if (!stopped) callback();
+    }, delay);
+    timers.add(id);
+    return id;
+  }
+
+  function cancelLater(id) {
+    clearTimeout(id);
+    timers.delete(id);
+  }
+
+  function nextFrame(callback) {
+    if (stopped) return 0;
+    const id = requestAnimationFrame(time => {
+      frames.delete(id);
+      if (!stopped) callback(time);
+    });
+    frames.add(id);
+    return id;
+  }
+
+  function oncePerFrame(callback) {
+    let pending = false;
+    let latest;
+    return value => {
+      latest = value;
+      if (pending) return;
+      pending = true;
+      nextFrame(() => { pending = false; callback(latest); });
+    };
+  }
+
   function ensureCodexShell() {
     if (!IS_CODEX) return null;
     let shell = document.querySelector('.agy-shell');
@@ -19,8 +89,32 @@
   const STORAGE_BUBBLE = 'agy_bubble_v3';
   const STORAGE_INPUT = 'agy_input_v3';
   const STORAGE_DIMMING = 'agy_dimming_v3';
+  const STORAGE_FONT_FAMILY = 'agy_font_family_v1';
+  const STORAGE_FONT_SIZE = 'agy_font_size_v1';
+  const STORAGE_LINE_HEIGHT = 'agy_line_height_v1';
+  const STORAGE_LETTER_SPACING = 'agy_letter_spacing_v1';
+  const STORAGE_PARAGRAPH_SPACING = 'agy_paragraph_spacing_v1';
+  const STORAGE_CHAT_WIDTH = 'agy_chat_width_v1';
   const STORAGE_WP_ENABLED = 'agy_wp_enabled_v3';
   const STORAGE_CUSTOM_WP = 'agy_custom_wp_v3';
+  const STATIC_LAYOUTS = {
+    cover: ['铺满裁剪', 'cover', '填满窗口，边缘可能裁切'],
+    contain: ['完整适应', 'contain', '等比缩放，保留完整画面'],
+    fit: ['只缩不放', 'var(--agy-static-pixels, contain)', '大图缩小，小图以原始像素显示'],
+    stretch: ['拉伸填满', '100% 100%', '填满窗口，画面比例可能改变'],
+    center: ['原始像素居中', 'var(--agy-static-pixels, auto)', '保留原始像素大小，可调整对齐位置', '原图居中'],
+    tile: ['原始像素平铺', 'var(--agy-static-pixels, auto)', '以原始像素大小重复铺放', '原图平铺']
+  };
+  const STATIC_POSITIONS = [
+    ['0% 0%', '左上'], ['50% 0%', '上中'], ['100% 0%', '右上'],
+    ['0% 50%', '左中'], ['50% 50%', '居中'], ['100% 50%', '右中'],
+    ['0% 100%', '左下'], ['50% 100%', '下中'], ['100% 100%', '右下']
+  ];
+  const STATIC_CENTER = '50% 50%';
+  const ROTATION_INTERVALS = [0, 1, 2, 5, 10, 15, 30, 60];
+  const FOLDER_IMAGE_ID = /^folder-[a-f\d]{32}$/;
+  const STILL_IMAGE_ID = /^still-[a-f\d]{32}$/;
+  const STATIC_PAGE_SIZE = 12;
   const STORAGE_USER_AVATAR = 'agy_user_avatar_v3';
   const STORAGE_AGENT_AVATAR = 'agy_agent_avatar_v3';
   const STORAGE_GLASS_BLUR = 'agy_glass_blur_v3';
@@ -51,7 +145,77 @@
     }
   };
 
+  const FONT_STACKS = {
+    host: '',
+    yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
+    dengxian: '"DengXian", "Microsoft YaHei", sans-serif',
+    pingfang: '"PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif',
+    songti: '"Source Han Serif SC", "Noto Serif CJK SC", "SimSun", serif',
+    kaiti: '"KaiTi", "STKaiti", serif',
+    fangsong: '"FangSong", "STFangsong", serif'
+  };
+  const SYS_FONT_RE = /^sys:([\p{L}\p{N} ._-]{1,80})$/u;
+  function isValidFontFamily(value) {
+    return typeof value === 'string' && (Object.hasOwn(FONT_STACKS, value) || SYS_FONT_RE.test(value));
+  }
+  function resolveFontStack(value) {
+    if (typeof value !== 'string') return '';
+    if (Object.hasOwn(FONT_STACKS, value)) return FONT_STACKS[value];
+    const m = SYS_FONT_RE.exec(value);
+    return m ? `"${m[1]}", "Microsoft YaHei", system-ui, sans-serif` : '';
+  }
+  const TYPO_RANGES = { fontSize: [12, 20], lineHeight: [1.2, 2.2], letterSpacing: [0, 2], paragraphSpacing: [0, 24], chatWidth: [640, 1600] };
+  const TYPOGRAPHY_STYLE_ID = 'antigravity-custom-theme-typography';
+  const TYPO_INTEGERS = new Set(['fontSize', 'paragraphSpacing', 'chatWidth']);
+  function normalizeTypo(key, value) {
+    const [min, max] = TYPO_RANGES[key];
+    const number = Number(value);
+    if (!Number.isFinite(number) || number === 0) return 0;
+    if (TYPO_INTEGERS.has(key) && !Number.isInteger(number)) return 0;
+    return number >= min && number <= max ? number : 0;
+  }
+
+  function normalizeStaticWallpaper(item) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || typeof item.title !== 'string' || item.title.length > 260 ||
+      !(FOLDER_IMAGE_ID.test(item.id) && item.relFile === 'image' ||
+        STILL_IMAGE_ID.test(item.id) && /^media\.(?:jpg|jpeg|png|webp|bmp|avif)$/.test(item.relFile))) return null;
+    return { id: item.id, title: item.title, relFile: item.relFile };
+  }
+
+  function normalizeStudio(st) {
+    const palette = st.palette;
+    const validColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+    const workshop = st.workshop || {};
+    return { ...st,
+      performanceMode: ['static', 'quality'].includes(st.performanceMode) ? st.performanceMode : 'balanced',
+      staticWallpaper: normalizeStaticWallpaper(st.staticWallpaper),
+      staticLayout: Object.hasOwn(STATIC_LAYOUTS, st.staticLayout) ? st.staticLayout : 'cover',
+      staticPosition: STATIC_POSITIONS.some(([position]) => position === st.staticPosition) ? st.staticPosition : STATIC_CENTER,
+      staticScale: Math.round(Math.min(200, Math.max(100, Number(st.staticScale) || 100))),
+      staticInterval: ROTATION_INTERVALS.includes(Number(st.staticInterval)) ? Number(st.staticInterval) : 0,
+      staticOrder: st.staticOrder === 'sequence' ? 'sequence' : 'random',
+      staticPlaylist: st.staticPlaylist === 'favorites' ? 'favorites' : 'folder',
+      staticFavorites: Array.isArray(st.staticFavorites) ? [...new Set(st.staticFavorites.filter(id =>
+        typeof id === 'string' && (FOLDER_IMAGE_ID.test(id) || STILL_IMAGE_ID.test(id) ||
+          id.startsWith('theme:') && Object.hasOwn(THEMES, id.slice(6)))))].slice(0, 512) : [],
+      fontFamily: isValidFontFamily(st.fontFamily) ? st.fontFamily : 'host',
+      fontSize: normalizeTypo('fontSize', st.fontSize),
+      lineHeight: normalizeTypo('lineHeight', st.lineHeight),
+      letterSpacing: normalizeTypo('letterSpacing', st.letterSpacing),
+      paragraphSpacing: normalizeTypo('paragraphSpacing', st.paragraphSpacing),
+      chatWidth: normalizeTypo('chatWidth', st.chatWidth),
+      palette: palette && validColor(palette.primary) && validColor(palette.secondary)
+        ? {primary: palette.primary, secondary: palette.secondary} : null,
+      workshop: {
+        profiles: Array.isArray(workshop.profiles) ? workshop.profiles : [],
+        favorites: Array.isArray(workshop.favorites) ? workshop.favorites : [],
+        recent: Array.isArray(workshop.recent) ? workshop.recent : []
+      }
+    };
+  }
+
   function getState() {
+    if (state) return state;
     const init = window.__AGY_INITIAL_CONFIG__ || {};
     const rawTheme = localStorage.getItem(STORAGE_THEME) || init.themeName || DEFAULT_THEME_KEY;
     const themeName = THEMES[rawTheme] ? rawTheme : DEFAULT_THEME_KEY;
@@ -62,7 +226,7 @@
     const wpEnabled = localStorage.getItem(STORAGE_WP_ENABLED) !== null
       ? localStorage.getItem(STORAGE_WP_ENABLED) !== 'false'
       : (init.wpEnabled !== undefined ? init.wpEnabled : true);
-    const customWp = localStorage.getItem(STORAGE_CUSTOM_WP) || init.customWp || '';
+    const customWp = localStorage.getItem(STORAGE_CUSTOM_WP) ?? init.customWp ?? '';
     const userAvatar = localStorage.getItem(STORAGE_USER_AVATAR) ?? init.userAvatar ?? '';
     const agentAvatar = localStorage.getItem(STORAGE_AGENT_AVATAR) ?? init.agentAvatar ?? '';
     const rawBlur = localStorage.getItem(STORAGE_GLASS_BLUR) ?? init.glassBlur;
@@ -88,68 +252,229 @@
     const liveAudio = localStorage.getItem(STORAGE_LIVE_AUDIO) !== null
       ? localStorage.getItem(STORAGE_LIVE_AUDIO) === 'true'
       : Boolean(init.liveAudio);
-    return { themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp, userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius, liveWp, livePauseBlur, liveAudio };
+    const typoNumber = (storageKey, initKey) => {
+      const raw = localStorage.getItem(storageKey) ?? init[initKey];
+      const value = raw !== undefined && raw !== null && raw !== '' ? Number(raw) : 0;
+      return Number.isFinite(value) ? value : 0;
+    };
+    const fontFamily = localStorage.getItem(STORAGE_FONT_FAMILY) || init.fontFamily || 'host';
+    const fontSize = typoNumber(STORAGE_FONT_SIZE, 'fontSize');
+    const lineHeight = typoNumber(STORAGE_LINE_HEIGHT, 'lineHeight');
+    const letterSpacing = typoNumber(STORAGE_LETTER_SPACING, 'letterSpacing');
+    const paragraphSpacing = typoNumber(STORAGE_PARAGRAPH_SPACING, 'paragraphSpacing');
+    const chatWidth = typoNumber(STORAGE_CHAT_WIDTH, 'chatWidth');
+    state = normalizeStudio({ themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp, userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius, liveWp, livePauseBlur, liveAudio,
+      fontFamily, fontSize, lineHeight, letterSpacing, paragraphSpacing, chatWidth,
+      performanceMode: localStorage.getItem('agy_performance_v1') ?? init.performanceMode,
+      wallpaperTheme: localStorage.getItem('agy_wallpaper_theme_v1') ?? init.wallpaperTheme ?? themeName,
+      staticWallpaper: storageJson('agy_static_wallpaper_v1', init.staticWallpaper),
+      staticLayout: localStorage.getItem('agy_static_layout_v1') ?? init.staticLayout,
+      staticPosition: localStorage.getItem('agy_static_position_v1') ?? init.staticPosition,
+      staticScale: localStorage.getItem('agy_static_scale_v1') ?? init.staticScale,
+      staticInterval: localStorage.getItem('agy_static_interval_v1') ?? init.staticInterval,
+      staticOrder: localStorage.getItem('agy_static_order_v1') ?? init.staticOrder,
+      staticPlaylist: localStorage.getItem('agy_static_playlist_v1') ?? init.staticPlaylist,
+      staticFavorites: storageJson('agy_static_favorites_v1', init.staticFavorites),
+      palette: storageJson('agy_palette_v1', init.palette),
+      workshop: storageJson('agy_workshop_v1', init.workshop)
+    });
+    return state;
   }
 
-  function agyFetchJson(apiPath) {
-    const base = window.__AGY_MEDIA_BASE__ || '';
-    if (!IS_CODEX && base) {
-      return fetch(`${base}${apiPath}`).then(r => r.json());
-    }
-    if (typeof window.agyBridgeCall === 'function') {
-      return new Promise((resolve, reject) => {
-        window.__AGY_BRIDGE_PENDING__ = window.__AGY_BRIDGE_PENDING__ || {};
-        const reqId = 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-        window.__AGY_BRIDGE_RESOLVE__ = (id, bodyStr) => {
-          const cb = window.__AGY_BRIDGE_PENDING__[id];
-          if (!cb) return;
-          delete window.__AGY_BRIDGE_PENDING__[id];
-          try { cb.resolve(JSON.parse(bodyStr || '{}')); } catch (e) { cb.reject(e); }
-        };
-        const t = setTimeout(() => {
-          if (window.__AGY_BRIDGE_PENDING__[reqId]) {
-            delete window.__AGY_BRIDGE_PENDING__[reqId];
-            reject(new Error('Bridge timeout'));
-          }
-        }, 26000);
-        window.__AGY_BRIDGE_PENDING__[reqId] = {
-          resolve: (v) => { clearTimeout(t); resolve(v); },
-          reject: (e) => { clearTimeout(t); reject(e); }
-        };
-        window.agyBridgeCall(JSON.stringify({ reqId, path: apiPath }));
-      });
-    }
-    return base ? fetch(`${base}${apiPath}`).then(r => r.json()) : Promise.reject(new Error('No media base'));
-  }
+  window.__AGY_BRIDGE_RESOLVE__ = (id, body) => {
+    const pending = bridgePending.get(id);
+    if (!pending) return;
+    bridgePending.delete(id);
+    cancelLater(pending.timer);
+    try { pending.resolve(JSON.parse(body)); } catch (err) { pending.reject(err); }
+  };
 
-  function resolveCodexMediaUrl(id, relFile, cb) {
-    if (!id || !relFile) return;
-    window.__AGY_CODEX_MEDIA_CACHE__ = window.__AGY_CODEX_MEDIA_CACHE__ || {};
-    const k = `${id}|${relFile}`;
-    if (window.__AGY_CODEX_MEDIA_CACHE__[k]) {
-      cb(window.__AGY_CODEX_MEDIA_CACHE__[k]);
-      return;
+  function agyFetchJson(apiPath, data = null, timeout = 26000) {
+    if (stopped || typeof window.agyBridgeCall !== 'function') {
+      return Promise.reject(new Error('主题服务未连接'));
     }
-    agyFetchJson(`/api/we/media-data?id=${encodeURIComponent(id)}&file=${encodeURIComponent(relFile)}`)
-      .then((res) => {
-        if (res && res.ok && res.dataUrl) {
-          window.__AGY_CODEX_MEDIA_CACHE__[k] = res.dataUrl;
-          cb(res.dataUrl);
-        }
-      })
-      .catch(() => {});
+    return new Promise((resolve, reject) => {
+      const reqId = 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+      const timer = later(() => {
+        bridgePending.delete(reqId);
+        reject(new Error('主题服务响应超时'));
+      }, timeout);
+      bridgePending.set(reqId, {resolve, reject, timer});
+      try {
+        window.agyBridgeCall(JSON.stringify({ reqId, path: apiPath, data }));
+      } catch (err) {
+        bridgePending.delete(reqId);
+        cancelLater(timer);
+        reject(err);
+      }
+    });
   }
 
   function buildMediaUrl(id, relFile) {
-    const base = IS_CODEX ? 'https://agy-local.invalid' : (window.__AGY_MEDIA_BASE__ || '');
+    const base = window.__AGY_MEDIA_BASE__;
     if (!base || !id || !relFile) return '';
-    if (IS_CODEX) {
-      window.__AGY_CODEX_MEDIA_CACHE__ = window.__AGY_CODEX_MEDIA_CACHE__ || {};
-      const cached = window.__AGY_CODEX_MEDIA_CACHE__[`${id}|${relFile}`];
-      if (cached) return cached;
-    }
     const encoded = String(relFile).split('/').map(seg => encodeURIComponent(seg)).join('/');
     return `${base}/we/${encodeURIComponent(id)}/${encoded}`;
+  }
+
+  function staticWallpaperUrl(st) {
+    const image = st.staticWallpaper;
+    const theme = THEMES[st.wallpaperTheme] || THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY];
+    return (image && buildMediaUrl(image.id, image.relFile)) || resolveWallpaper(st.customWp || theme?.wallpaper);
+  }
+
+  function staticThemeItems() {
+    return THEME_KEYS.filter(name => resolveWallpaper(THEMES[name].wallpaper))
+      .map(name => ({ id: 'theme:' + name, title: name, theme: name }));
+  }
+
+  function staticEntryId(st) {
+    const theme = Object.hasOwn(THEMES, st.wallpaperTheme) ? st.wallpaperTheme :
+      Object.hasOwn(THEMES, st.themeName) ? st.themeName : DEFAULT_THEME_KEY;
+    return st.staticWallpaper?.id || (st.customWp ? '' : 'theme:' + theme);
+  }
+
+  function staticItemUrl(item) {
+    return item.theme ? resolveWallpaper(THEMES[item.theme].wallpaper) : buildMediaUrl(item.id, item.relFile);
+  }
+
+  function staticItemPatch(item) {
+    return item.theme
+      ? { wallpaperTheme: item.theme, staticWallpaper: null, customWp: '' }
+      : { staticWallpaper: item, customWp: '' };
+  }
+
+  function readStaticImages(result, pattern) {
+    if (!result?.ok || !Array.isArray(result.items)) throw Error('无法读取壁纸列表。');
+    return result.items.map(normalizeStaticWallpaper).filter(item => item && pattern.test(item.id));
+  }
+
+  function canReadStaticImage(image) {
+    return new Promise(resolve => {
+      const source = staticItemUrl(image);
+      if (!source) { resolve(false); return; }
+      const probe = new Image();
+      const finish = ok => {
+        clearTimeout(deadline);
+        probe.onload = probe.onerror = null;
+        if (!ok) probe.removeAttribute('src');
+        resolve(ok);
+      };
+      const deadline = setTimeout(() => finish(false), 8000);
+      probe.onload = () => finish(true);
+      probe.onerror = () => finish(false);
+      probe.src = source;
+    });
+  }
+
+  async function nextReadableStaticImage(items, currentId, direction, current = () => true) {
+    const index = items.findIndex(item => item.id === currentId);
+    const candidates = index < 0 ? items.slice() : items.slice(index + 1).concat(items.slice(0, index));
+    if (direction === -1) candidates.reverse();
+    if (direction === 'random') {
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+      }
+    }
+    for (const image of candidates) {
+      if (stopped || !current()) return null;
+      if (await canReadStaticImage(image)) return image;
+    }
+    return null;
+  }
+
+  async function readStaticPlaylist(st) {
+    if (st.staticPlaylist === 'folder') {
+      return readStaticImages(await agyFetchJson('/api/theme/static/folder'), FOLDER_IMAGE_ID);
+    }
+    const favorites = st.staticFavorites;
+    const [folder, imports] = await Promise.all([
+      favorites.some(id => FOLDER_IMAGE_ID.test(id))
+        ? agyFetchJson('/api/theme/static/folder').then(result => readStaticImages(result, FOLDER_IMAGE_ID)).catch(() => []) : [],
+      favorites.some(id => STILL_IMAGE_ID.test(id))
+        ? agyFetchJson('/api/theme/static/import/list').then(result => readStaticImages(result, STILL_IMAGE_ID)).catch(() => []) : []
+    ]);
+    const available = new Map([...folder, ...imports, ...staticThemeItems()].map(item => [item.id, item]));
+    return favorites.map(id => available.get(id)).filter(Boolean);
+  }
+
+  function scheduleStaticRotation(key, delay) {
+    const generation = rotationGeneration;
+    const current = () => !stopped && generation === rotationGeneration && key === staticRotationKey;
+    staticRotationTimer = later(async () => {
+      if (!current()) return;
+      try {
+        if (document.hidden) { rotationDue = true; return; }
+        const st = getState();
+        const items = await readStaticPlaylist(st);
+        if (!current()) return;
+        const next = await nextReadableStaticImage(items, staticEntryId(st), st.staticOrder === 'random' ? 'random' : 1, current);
+        if (current() && next) {
+          if (document.hidden) rotationDue = true;
+          else applyTheme(staticItemPatch(next));
+        }
+      } catch {}
+      finally {
+        if (current() && !rotationDue) scheduleStaticRotation(key, getState().staticInterval * 60000);
+      }
+    }, delay);
+  }
+
+  function syncStaticRotation(st) {
+    const id = staticEntryId(st);
+    const eligible = st.staticPlaylist === 'folder' ? FOLDER_IMAGE_ID.test(id)
+      : st.staticFavorites.length > 1 && st.staticFavorites.includes(id);
+    const key = !nativePreview && st.wpEnabled && !st.liveWp && st.staticInterval && eligible
+      ? JSON.stringify([id, st.staticInterval, st.staticOrder, st.staticPlaylist,
+          st.staticPlaylist === 'favorites' ? st.staticFavorites : null]) : '';
+    if (key === staticRotationKey) return;
+    rotationGeneration++;
+    rotationDue = false;
+    staticRotationKey = key;
+    cancelLater(staticRotationTimer);
+    if (key) scheduleStaticRotation(key, st.staticInterval * 60000);
+  }
+
+  function wallpaperPixelSize(st, width, height, frameWidth, frameHeight, density = 1) {
+    if (!(width && height && frameWidth && frameHeight)) return '';
+    const fit = Math.min(frameWidth / width, frameHeight / height);
+    const ratio = st.staticLayout === 'cover'
+      ? Math.max(frameWidth / width, frameHeight / height) * st.staticScale / 100
+      : st.staticLayout === 'fit' ? Math.min(1 / density, fit) : 1 / density;
+    return `${width * ratio}px ${height * ratio}px`;
+  }
+
+  function staticNeedsPixels(st) {
+    return ['fit', 'center', 'tile'].includes(st.staticLayout) || (st.staticLayout === 'cover' && st.staticScale > 100);
+  }
+
+  function syncNativeWallpaperSize(shell, source) {
+    if (!source) {
+      nativeWallpaperImage = null;
+      shell?.style.removeProperty('--agy-static-pixels');
+      return;
+    }
+    if (!shell) return;
+    const update = image => {
+      if (nativeWallpaperImage !== image || !shell.isConnected || !image.naturalWidth) return;
+      const size = wallpaperPixelSize(getState(), image.naturalWidth, image.naturalHeight,
+        shell.clientWidth, shell.clientHeight, window.devicePixelRatio || 1);
+      if (size) shell.style.setProperty('--agy-static-pixels', size);
+    };
+    if (nativeWallpaperImage?.getAttribute('src') === source) {
+      update(nativeWallpaperImage);
+      return;
+    }
+    shell.style.removeProperty('--agy-static-pixels');
+    const image = nativeWallpaperImage = new Image();
+    image.onload = () => update(image);
+    image.src = source;
+  }
+
+  function localVideoPoster(item) {
+    const poster = item?.posterData;
+    return typeof poster === 'string' && poster.length <= 100000 && /^data:image\/(webp|png);base64,[\w+/=]+$/.test(poster) ? poster : '';
   }
 
   function stopVideoElement(vid) {
@@ -209,7 +534,7 @@
       targetMX = ((e.clientX / w) - 0.5) * 2.0;
       targetMY = ((e.clientY / h) - 0.5) * 2.0;
     };
-    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    window.addEventListener('mousemove', onMouseMove, { passive: true, signal: listeners.signal });
 
     function resizeCanvases() {
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -228,7 +553,7 @@
       }
     }
     resizeCanvases();
-    window.addEventListener('resize', resizeCanvases, { passive: true });
+    window.addEventListener('resize', resizeCanvases, { passive: true, signal: listeners.signal });
 
     try {
       gl = glCanvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' })
@@ -380,8 +705,7 @@
     const t0 = performance.now();
     function renderFrame(now) {
       if (destroyed) return;
-      const st = getState();
-      if (document.hidden || (st.livePauseBlur && !document.hasFocus())) {
+      if (playbackPaused()) {
         rafId = 0;
         return;
       }
@@ -502,272 +826,146 @@
         try {
           if (gl && tex) gl.deleteTexture(tex);
           if (gl && prog) gl.deleteProgram(prog);
+          gl?.getExtension('WEBGL_lose_context')?.loseContext();
+          img.onload = null;
+          glCanvas.remove();
+          ptCanvas.remove();
         } catch (e) {}
       }
     };
   }
 
-  function syncLiveWallpaper(st, mainTheme, overlayRgb, overlayAlpha) {
-    const shell = ensureCodexShell() || document.querySelector('.agy-shell');
-    const existing = document.getElementById('agy-live-wp-layer');
-    const live = st.wpEnabled && st.liveWp && st.liveWp.id && st.liveWp.relFile ? st.liveWp : null;
-    const mediaUrl = live ? buildMediaUrl(live.id, live.relFile) : '';
+  function releaseMedia() {
+    const layer = activeMedia || document.getElementById('agy-live-wp-layer');
+    activeMedia = null;
+    stopStandaloneSceneEngine();
+    if (!layer) return;
+    cancelLater(layer.loadTimer);
+    layer.querySelectorAll('video').forEach(video => {
+      video.onloadeddata = video.onplaying = video.onerror = null;
+      stopVideoElement(video);
+    });
+    layer.querySelectorAll('iframe').forEach(frame => {
+      frame.onload = frame.onerror = null;
+      frame.removeAttribute('src');
+      frame.remove();
+    });
+    layer.remove();
+  }
 
-    if (!shell || !live || !mediaUrl) {
-      stopStandaloneSceneEngine();
-      if (existing) {
-        stopVideoElement(existing.querySelector('video'));
-        existing.remove();
-        agyFetchJson(`/api/we/activate-scene?id=close`).catch(() => {});
-      }
+  function playbackPaused() {
+    return stopped || nativePreview || document.hidden || (getState().livePauseBlur && !document.hasFocus());
+  }
+
+  function setMediaError(message) {
+    mediaError = message;
+    for (const status of document.querySelectorAll('#agy-we-media-error, .agy-workshop [data-key="mediaError"]')) {
+      status.textContent = message;
+      status.hidden = !message;
+    }
+  }
+
+  function syncLiveWallpaper(st, mainTheme, overlayRgb) {
+    const shell = ensureCodexShell() || document.querySelector('.agy-shell');
+    const live = st.wpEnabled && st.performanceMode !== 'static' && st.liveWp;
+    const mediaUrl = live && buildMediaUrl(live.id, live.relFile);
+    if (!shell || !mediaUrl) {
+      releaseMedia();
+      if (mediaError) setMediaError('');
       return false;
     }
-
-    let layer = existing;
-    if (!layer || layer.parentNode !== shell) {
-      stopStandaloneSceneEngine();
-      if (layer) {
-        stopVideoElement(layer.querySelector('video'));
-        layer.remove();
+    const wpCfg = live.settings || {};
+    const isScene = live.type === 'image' || live.category === 'scene';
+    const isWeb = live.type === 'web';
+    const mediaKey = JSON.stringify([live.id, live.relFile, live.type, live.category, isScene && st.performanceMode]);
+    let layer = activeMedia;
+    if (!layer || layer.parentNode !== shell || layer.dataset.mediaKey !== mediaKey) {
+      const oldVideo = layer?.querySelector('#agy-live-wp-video');
+      const fallbackVideo = oldVideo?.style.opacity === '1' ? oldVideo : layer?.fallbackVideo;
+      const keepFrame = !isScene && !isWeb && layer?.parentNode === shell && fallbackVideo;
+      setMediaError('');
+      const nextLayer = document.createElement('section');
+      nextLayer.setAttribute('aria-hidden', 'true');
+      shell.insertBefore(nextLayer, shell.firstChild);
+      if (keepFrame) {
+        fallbackVideo.onloadeddata = fallbackVideo.onplaying = fallbackVideo.onerror = null;
+        fallbackVideo.pause();
+        fallbackVideo.muted = true;
+        fallbackVideo.removeAttribute('id');
+        if (nextLayer.moveBefore) nextLayer.moveBefore(fallbackVideo, null);
+        else nextLayer.appendChild(fallbackVideo);
+        nextLayer.fallbackVideo = fallbackVideo;
       }
-      layer = document.createElement('section');
+      releaseMedia();
+      layer = nextLayer;
       layer.id = 'agy-live-wp-layer';
-      layer.setAttribute('aria-hidden', 'true');
-      shell.insertBefore(layer, shell.firstChild);
-    }
-
-    const isDx11Scene = live.category === 'scene' || live.type === 'image';
-    const wpCfg = (live && live.settings && typeof live.settings === 'object') ? live.settings : {};
-    const effVol = wpCfg.volume !== undefined ? Number(wpCfg.volume) : 0;
-    const dxPropsObj = { ...(wpCfg.customValues || {}) };
-    if (wpCfg.audioRecording !== undefined) dxPropsObj.__audioprocessing = Boolean(wpCfg.audioRecording);
-    if (wpCfg.schemeColor) dxPropsObj.__schemecolor = String(wpCfg.schemeColor);
-    const customValsJson = JSON.stringify(dxPropsObj);
-    const mediaKey = `${live.category || live.type}|${live.id}|${mediaUrl}|${isDx11Scene ? customValsJson : ''}`;
-    if (layer.dataset.mediaKey !== mediaKey) {
       layer.dataset.mediaKey = mediaKey;
-      const base = window.__AGY_MEDIA_BASE__ || '';
-      const useDx11Stream = !IS_CODEX && isDx11Scene && Boolean(base && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
-
-      if (!useDx11Stream) {
-        stopStandaloneSceneEngine();
-        stopVideoElement(layer.querySelector('video'));
-        layer.style.background = '';
-        layer.innerHTML = '';
-      } else {
-        layer.style.background = '';
-        // Double-buffering: keep the old <video> live & animating underneath while the new slot loads!
-        layer.querySelectorAll('video, canvas, iframe').forEach(el => {
-          el.dataset.agyStale = '1';
-          el.removeAttribute('id');
-        });
+      activeMedia = layer;
+      const isCurrent = () => !stopped && !nativePreview && activeMedia === layer && layer.isConnected;
+      function releaseFallbackFrame() {
+        if (!layer.fallbackVideo) return;
+        stopVideoElement(layer.fallbackVideo);
+        layer.fallbackVideo.remove();
+        layer.fallbackVideo = null;
       }
-
-      if (live.type === 'web') {
-        const iframe = document.createElement('iframe');
-        iframe.id = 'agy-live-wp-web';
-        iframe.src = mediaUrl;
-        iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-        iframe.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;display:block;';
-        layer.appendChild(iframe);
-      } else if (isDx11Scene) {
-        const video = document.createElement('video');
-        video.id = 'agy-live-wp-video';
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;display:block;opacity:0;transition:opacity 0.24s ease;';
-        const existingScrim = layer.querySelector('#agy-live-wp-scrim');
-        if (existingScrim) layer.insertBefore(video, existingScrim);
-        else layer.appendChild(video);
-
-        const reqKey = mediaKey;
-        if (useDx11Stream) {
-          const prevSlot = window.__AGY_WE_ACTIVE_SLOT__ || '';
-          const nextSlot = prevSlot === 'AGY_BG_A' ? 'AGY_BG_B' : 'AGY_BG_A';
-          window.__AGY_WE_ACTIVE_SLOT__ = nextSlot;
-          const propsParam = Object.keys(dxPropsObj).length
-            ? `&props=${encodeURIComponent(customValsJson)}`
-            : '';
-          const volParam = `&volume=${Math.max(0, Math.min(100, Math.round(Number.isFinite(effVol) ? effVol : 0)))}`;
-          agyFetchJson(`/api/we/activate-scene?id=${encodeURIComponent(live.id)}${propsParam}${volParam}&slot=${nextSlot}&_t=${Date.now()}`)
-            .then(async (data) => {
-              const curLayer = document.getElementById('agy-live-wp-layer');
-              if (!curLayer || curLayer.dataset.mediaKey !== reqKey) return;
-              if (!data || !data.ok || !data.sourceId) {
-                stopStandaloneSceneEngine();
-                curLayer.querySelectorAll('[data-agy-stale="1"]').forEach(el => {
-                  if (el.tagName === 'VIDEO') stopVideoElement(el);
-                  el.remove();
-                });
-                const sc = curLayer.querySelector('#agy-live-wp-scrim');
-                const vOld = curLayer.querySelector('#agy-live-wp-video');
-                if (vOld) vOld.remove();
-                mountStandaloneSceneEngine(curLayer, live, mediaUrl);
-                if (sc) curLayer.appendChild(sc);
-                return;
-              }
-              const curVid = curLayer.querySelector('#agy-live-wp-video');
-              if (!curVid) return;
-              try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                  audio: false,
-                  video: {
-                    mandatory: {
-                      chromeMediaSource: 'desktop',
-                      chromeMediaSourceId: data.sourceId,
-                      minWidth: 1920,
-                      maxWidth: 2560,
-                      minHeight: 1080,
-                      maxHeight: 1440,
-                      minFrameRate: 30,
-                      maxFrameRate: 60
-                    }
-                  }
-                });
-                if (curLayer.dataset.mediaKey !== reqKey) {
-                  stream.getTracks().forEach(t => t.stop());
-                  return;
-                }
-                stopVideoElement(curVid);
-                curVid.onplaying = () => {
-                  const probe = document.createElement('canvas');
-                  probe.width = 16;
-                  probe.height = 9;
-                  const pctx = probe.getContext('2d', { willReadFrequently: true });
-                  const startedAt = Date.now();
-                  const reveal = () => {
-                    if (!curVid.isConnected) return;
-                    curVid.style.opacity = '1';
-                    setTimeout(() => {
-                      if (!curLayer.isConnected) return;
-                      curLayer.querySelectorAll('[data-agy-stale="1"]').forEach(el => {
-                        if (el.tagName === 'VIDEO') stopVideoElement(el);
-                        el.remove();
-                      });
-                      if (prevSlot && prevSlot !== nextSlot) {
-                        agyFetchJson(`/api/we/activate-scene?id=close&slot=${prevSlot}`).catch(() => {});
-                      }
-                    }, 260);
-                  };
-                  const pollFrame = () => {
-                    if (!curVid.isConnected || curLayer.dataset.mediaKey !== reqKey) return;
-                    let nonBlack = false;
-                    if (pctx && curVid.videoWidth > 0) {
-                      try {
-                        pctx.drawImage(curVid, 0, 0, 16, 9);
-                        const px = pctx.getImageData(0, 0, 16, 9).data;
-                        let sum = 0;
-                        for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
-                        if (sum / (16 * 9 * 3) > 3.5) nonBlack = true;
-                      } catch (e) { nonBlack = true; }
-                    }
-                    if (nonBlack || Date.now() - startedAt > 1500) {
-                      reveal();
-                    } else {
-                      setTimeout(pollFrame, 60);
-                    }
-                  };
-                  setTimeout(pollFrame, 60);
-                };
-                curVid.srcObject = stream;
-                const p = curVid.play();
-                if (p && typeof p.catch === 'function') p.catch(() => {});
-                setTimeout(() => {
-                  if (curVid.isConnected && curLayer.dataset.mediaKey === reqKey && curVid.style.opacity === '0') {
-                    if (curVid.videoWidth > 0) {
-                      curVid.style.opacity = '1';
-                    } else {
-                      stopVideoElement(curVid);
-                      curVid.remove();
-                      const sc = curLayer.querySelector('#agy-live-wp-scrim');
-                      mountStandaloneSceneEngine(curLayer, live, mediaUrl);
-                      if (sc) curLayer.appendChild(sc);
-                    }
-                  }
-                }, 4500);
-              } catch (e) {
-                stopStandaloneSceneEngine();
-                curLayer.querySelectorAll('[data-agy-stale="1"]').forEach(el => {
-                  if (el.tagName === 'VIDEO') stopVideoElement(el);
-                  el.remove();
-                });
-                const sc = curLayer.querySelector('#agy-live-wp-scrim');
-                curVid.remove();
-                mountStandaloneSceneEngine(curLayer, live, mediaUrl);
-                if (sc) curLayer.appendChild(sc);
-              }
-            })
-            .catch(() => {
-              const curLayer = document.getElementById('agy-live-wp-layer');
-              if (!curLayer || curLayer.dataset.mediaKey !== reqKey) return;
-              stopStandaloneSceneEngine();
-              curLayer.querySelectorAll('[data-agy-stale="1"]').forEach(el => {
-                if (el.tagName === 'VIDEO') stopVideoElement(el);
-                el.remove();
-              });
-              const sc = curLayer.querySelector('#agy-live-wp-scrim');
-              const vOld = curLayer.querySelector('#agy-live-wp-video');
-              if (vOld) vOld.remove();
-              mountStandaloneSceneEngine(curLayer, live, mediaUrl);
-              if (sc) curLayer.appendChild(sc);
-              // Retry DX11 scene once after 3.5s in case Wallpaper Engine was still cold-starting
-              if (!window.__AGY_DX11_RETRIED__?.[reqKey]) {
-                window.__AGY_DX11_RETRIED__ = window.__AGY_DX11_RETRIED__ || {};
-                window.__AGY_DX11_RETRIED__[reqKey] = true;
-                setTimeout(() => {
-                  const l2 = document.getElementById('agy-live-wp-layer');
-                  if (l2 && l2.dataset.mediaKey === reqKey) {
-                    l2.dataset.mediaKey = '';
-                    applyTheme();
-                  }
-                }, 3500);
-              }
-            });
-        } else {
-          if (IS_CODEX && mediaUrl.startsWith('https://agy-local.invalid/')) {
-            resolveCodexMediaUrl(live.id, live.relFile, (dataUrl) => {
-              const curLayer = document.getElementById('agy-live-wp-layer');
-              if (!curLayer || curLayer.dataset.mediaKey !== reqKey) return;
-              const sc = curLayer.querySelector('#agy-live-wp-scrim');
-              mountStandaloneSceneEngine(curLayer, live, dataUrl);
-              if (sc) curLayer.appendChild(sc);
-            });
-          } else {
-            mountStandaloneSceneEngine(layer, live, mediaUrl);
-          }
+      const ready = el => {
+        if (!isCurrent() || !el.isConnected) return;
+        cancelLater(layer.loadTimer);
+        el.style.opacity = '1';
+        releaseFallbackFrame();
+      };
+      const fail = el => {
+        if (!isCurrent() || !el.isConnected) return;
+        cancelLater(layer.loadTimer);
+        el.onloadeddata = el.onplaying = el.onerror = null;
+        if (el.tagName === 'VIDEO') stopVideoElement(el);
+        el.remove();
+        releaseFallbackFrame();
+        setMediaError('壁纸无法播放，已显示静态背景。请检查文件或选择其他壁纸。');
+      };
+      const baseStyle = 'position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:cover;pointer-events:none;display:block;opacity:0;';
+      const scrim = document.createElement('div');
+      scrim.id = 'agy-live-wp-scrim';
+      scrim.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;';
+      layer.appendChild(scrim);
+      if (isScene) {
+        layer.style.background = 'url("' + mediaUrl + '") center / cover no-repeat';
+        if (st.performanceMode === 'quality') {
+          mountStandaloneSceneEngine(layer, live, mediaUrl);
+          if (playbackPaused()) window.__AGY_SCENE_ENGINE__?.pause();
+        }
+      } else if (isWeb) {
+        if (!playbackPaused()) {
+          const frame = document.createElement('iframe');
+          frame.id = 'agy-live-wp-web';
+          frame.style.cssText = baseStyle;
+          frame.setAttribute('sandbox', 'allow-scripts');
+          frame.referrerPolicy = 'no-referrer';
+          frame.onload = () => ready(frame);
+          frame.onerror = () => fail(frame);
+          layer.loadTimer = later(() => fail(frame), 15000);
+          frame.src = mediaUrl;
+          layer.insertBefore(frame, scrim);
         }
       } else {
         const video = document.createElement('video');
         video.id = 'agy-live-wp-video';
-        video.autoplay = true;
         video.loop = true;
         video.muted = true;
         video.playsInline = true;
-        video.preload = 'auto';
-        video.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;display:block;';
-        layer.appendChild(video);
-        if (IS_CODEX && mediaUrl.startsWith('https://agy-local.invalid/')) {
-          resolveCodexMediaUrl(live.id, live.relFile, (dataUrl) => {
-            if (!video.isConnected) return;
-            video.src = dataUrl;
-            const p = video.play();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-          });
-        } else {
-          video.src = mediaUrl;
-          const playPromise = video.play();
-          if (playPromise && typeof playPromise.catch === 'function') {
-            playPromise.catch(() => {});
+        video.preload = 'metadata';
+        video.style.cssText = baseStyle;
+        video.onloadeddata = video.onplaying = () => ready(video);
+        video.onerror = () => fail(video);
+        layer.insertBefore(video, scrim);
+        layer.syncVideoLoadTimeout = () => {
+          cancelLater(layer.loadTimer);
+          if (!playbackPaused() && video.isConnected && video.style.opacity === '0') {
+            layer.loadTimer = later(() => fail(video), 20000);
           }
-        }
-      }
-
-      if (!layer.querySelector('#agy-live-wp-scrim')) {
-        const scrim = document.createElement('div');
-        scrim.id = 'agy-live-wp-scrim';
-        scrim.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2;';
-        layer.appendChild(scrim);
+        };
+        layer.syncVideoLoadTimeout();
+        video.src = mediaUrl;
       }
     }
 
@@ -777,7 +975,7 @@
     const flipH = Boolean(wpCfg.flip);
     const speedPct = wpCfg.speed !== undefined ? Number(wpCfg.speed) : 100;
     const volPct = wpCfg.volume !== undefined ? Number(wpCfg.volume) : 0;
-    const mouseParallax = wpCfg.mouseParallax !== undefined ? Boolean(wpCfg.mouseParallax) : true;
+    const mouseParallax = st.performanceMode === 'quality' && wpCfg.mouseParallax === true;
     const imgFilter = wpCfg.imageFilter || 'none';
     const showCol = Boolean(wpCfg.showColor);
     const brs = showCol && wpCfg.brightness !== undefined ? Number(wpCfg.brightness) : 100;
@@ -800,7 +998,7 @@
     window.__AGY_WE_FLIP_H__ = flipH;
     if (!window.__AGY_WE_PARALLAX_BOUND__) {
       window.__AGY_WE_PARALLAX_BOUND__ = true;
-      window.addEventListener('mousemove', (ev) => {
+      const updateParallax = oncePerFrame(ev => {
         const el = document.querySelector('#agy-live-wp-layer > #agy-live-wp-video, #agy-live-wp-layer > #agy-live-wp-webgl, #agy-live-wp-layer > #agy-live-wp-web');
         if (!el) return;
         const sx = window.__AGY_WE_FLIP_H__ ? -1 : 1;
@@ -813,7 +1011,10 @@
         const tx = (-nx * 14).toFixed(1);
         const ty = (-ny * 10).toFixed(1);
         el.style.transform = `scale(${1.022 * sx}, 1.022) translate(${tx}px, ${ty}px)`;
-      }, { passive: true });
+      });
+      window.addEventListener('mousemove', ev => {
+        if (window.__AGY_WE_PARALLAX_ON__ && activeMedia && !playbackPaused()) updateParallax(ev);
+      }, { passive: true, signal: listeners.signal });
     }
 
     const mediaEl = layer.querySelector('#agy-live-wp-video, #agy-live-wp-webgl, #agy-live-wp-web');
@@ -829,28 +1030,17 @@
       mediaEl.style.imageRendering = imgFilter === 'pixelate' ? 'pixelated' : 'auto';
     }
 
-    if (isDx11Scene) {
-      const targetVol = Math.max(0, Math.min(100, Math.round(Number.isFinite(effVol) ? effVol : 68)));
-      if (window.__AGY_LAST_WE_VOL__ !== targetVol) {
-        window.__AGY_LAST_WE_VOL__ = targetVol;
-        if (window.__AGY_VOL_TIMER__) clearTimeout(window.__AGY_VOL_TIMER__);
-        window.__AGY_VOL_TIMER__ = setTimeout(() => {
-          agyFetchJson(`/api/we/set-volume?volume=${targetVol}`).catch(() => {});
-        }, 50);
-      }
-    }
-
     const scrim = layer.querySelector('#agy-live-wp-scrim');
     if (scrim) {
       const secondaryGlowStop = mainTheme.secondaryGlow
         ? `, radial-gradient(circle at 22% 72%, ${mainTheme.secondaryGlow} 0%, transparent 55%)`
         : '';
       scrim.style.background = mainTheme.clearBackdrop
-        ? `rgba(${overlayRgb}, ${overlayAlpha})`
-        : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, ${(overlayAlpha * 0.85).toFixed(3)}) 0%, rgba(${overlayRgb}, ${overlayAlpha.toFixed(3)}) 100%)`;
+        ? `rgba(${overlayRgb}, var(--agy-overlay-alpha))`
+        : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, var(--agy-overlay-top)) 0%, rgba(${overlayRgb}, var(--agy-overlay-alpha)) 100%)`;
     }
 
-    const vid = layer.querySelector('video');
+    const vid = layer.querySelector('#agy-live-wp-video');
     if (vid) {
       const normVol = Math.max(0, Math.min(1, (Number.isFinite(volPct) ? volPct : 68) / 100));
       try { vid.volume = normVol; } catch (e) {}
@@ -858,10 +1048,10 @@
       if (!vid.srcObject && Number.isFinite(speedPct) && speedPct >= 10 && speedPct <= 300) {
         try { vid.playbackRate = speedPct / 100; } catch (e) {}
       }
-      const shouldPause = document.hidden || (st.livePauseBlur && !document.hasFocus());
+      const shouldPause = playbackPaused();
       if (shouldPause && !vid.paused) {
         try { vid.pause(); } catch (e) {}
-      } else if (!shouldPause && vid.paused) {
+      } else if (!shouldPause && vid.paused && vid.getAttribute('src')) {
         const p = vid.play();
         if (p && typeof p.catch === 'function') p.catch(() => {});
       }
@@ -899,45 +1089,14 @@
     reader.readAsDataURL(file);
   }
 
-  // Downscale custom wallpaper uploads to max 2560px WebP so localStorage (5MB limit) never throws QuotaExceededError
-  function compressWallpaperFile(file, callback) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const maxDim = 2560;
-          let w = img.naturalWidth || 1920;
-          let h = img.naturalHeight || 1080;
-          if (Math.max(w, h) > maxDim) {
-            const scale = maxDim / Math.max(w, h);
-            w = Math.max(1, Math.round(w * scale));
-            h = Math.max(1, Math.round(h * scale));
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
-          const out = canvas.toDataURL('image/webp', 0.88);
-          callback(out && out.startsWith('data:image/webp') ? out : String(reader.result || ''));
-        } catch (e) {
-          callback(String(reader.result || ''));
-        }
-      };
-      img.onerror = () => callback(String(reader.result || ''));
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  }
-
   function scheduleSaveConfig(st) {
     if (!window.agySaveThemeConfig || window.__AGY_SUPPRESS_SAVE__) return;
     let json = '';
     try { json = JSON.stringify(st); } catch (e) { return; }
+    cancelLater(window.__AGY_SAVE_CFG_TIMER__);
+    window.__AGY_SAVE_CFG_TIMER__ = 0;
     if (json === window.__AGY_LAST_SAVED_CFG__) return;
-    if (window.__AGY_SAVE_CFG_TIMER__) clearTimeout(window.__AGY_SAVE_CFG_TIMER__);
-    window.__AGY_SAVE_CFG_TIMER__ = setTimeout(() => {
+    window.__AGY_SAVE_CFG_TIMER__ = later(() => {
       window.__AGY_SAVE_CFG_TIMER__ = 0;
       if (window.__AGY_SUPPRESS_SAVE__) return;
       try {
@@ -950,22 +1109,34 @@
   // Pre-bake L-shaped header/sidebar glass blur once per theme/dimming change to avoid per-frame GPU backdrop readback
   function syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, tintBg, blurStr) {
     const shell = document.querySelector('.agy-shell');
-    if (!wpUrl) {
+    const key = wpUrl ? JSON.stringify([wpUrl, overlayRgb, overlayAlpha, tintBg, blurStr]) : '';
+    if (key === glassRequest && glassShell === shell) return;
+    if (glassImage) {
+      glassImage.onload = glassImage.onerror = null;
+      glassImage.removeAttribute('src');
+      glassImage = null;
+    }
+    glassRequest = key;
+    glassShell = shell;
+    if (!wpUrl || !shell) {
       if (shell) shell.style.removeProperty('--agy-l-glass-bg');
       return;
     }
-    const key = `${wpUrl.slice(0, 64)}|${wpUrl.length}|${overlayRgb}|${overlayAlpha.toFixed(3)}|${tintBg}|${blurStr}`;
-    window.__AGY_BLUR_CACHE__ = window.__AGY_BLUR_CACHE__ || {};
-    const cached = window.__AGY_BLUR_CACHE__[key];
+    const cached = glassCache.get(key);
     if (cached) {
       if (shell) shell.style.setProperty('--agy-l-glass-bg', 'url("' + cached + '")');
       return;
     }
-    const img = new Image();
+    shell.style.removeProperty('--agy-l-glass-bg');
+    const img = glassImage = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onerror = () => { if (glassImage === img) { glassImage = null; glassRequest = ''; } };
     img.onload = () => {
+      if (stopped || nativePreview || glassImage !== img || glassRequest !== key || !shell.isConnected) return;
+      glassImage = null;
       try {
         const w = 640;
-        const h = Math.max(180, Math.round((img.naturalHeight || 1440) * (w / (img.naturalWidth || 2560))));
+        const h = Math.min(960, Math.max(180, Math.round((img.naturalHeight || 1440) * (w / (img.naturalWidth || 2560)))));
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
@@ -983,7 +1154,8 @@
           ctx.fillRect(0, 0, w, h);
         }
         const baked = canvas.toDataURL('image/webp', 0.85);
-        window.__AGY_BLUR_CACHE__[key] = baked;
+        if (glassCache.size >= 6) glassCache.delete(glassCache.keys().next().value);
+        glassCache.set(key, baked);
         const curShell = document.querySelector('.agy-shell');
         if (curShell) curShell.style.setProperty('--agy-l-glass-bg', 'url("' + baked + '")');
       } catch (e) {}
@@ -991,50 +1163,134 @@
     img.src = wpUrl;
   }
 
+  function resolveWallpaper(value) {
+    if (typeof value !== 'string') return '';
+    if (!value.startsWith('agy-asset:')) return value;
+    const base = window.__AGY_MEDIA_BASE__;
+    const name = value.slice('agy-asset:'.length);
+    return base && name && !/[\\/]/.test(name) ? base + '/assets/' + encodeURIComponent(name) : '';
+  }
+
+  function overlayOpacity(theme, dimming) {
+    return theme.clearBackdrop
+      ? Math.min(0.92, Math.max(0, ((dimming - 10) / 82) * 0.85))
+      : Math.min(0.92, Math.max(0.12, (dimming / 100) * 0.78));
+  }
+
+  function withPalette(theme, palette) {
+    if (!palette) return theme;
+    const {primary, secondary} = palette;
+    const mix = (color, ratio) => `color-mix(in srgb, ${color} ${ratio}%, #10151c)`;
+    return { ...theme, primary, secondary, isLight: false,
+      glow: primary + '38', secondaryGlow: secondary + '28',
+      bg: mix(primary, 18), aiCardBg: mix(secondary, 15), aiCardBorder: secondary + '70',
+      textColor: '#f8fafc', uiTextColor: '#f8fafc', uiMutedColor: '#dce3ed',
+      borderColor: secondary + '80', frameBg: `linear-gradient(135deg, ${primary}, ${secondary})`,
+      headerBg: mix(primary, 16), headerBorder: primary + '70',
+      sidebarBg: mix(secondary, 14), sidebarHoverBg: mix(secondary, 24),
+      inputCardBg: mix(primary, 16), inputGlassBg: mix(primary, 20)
+    };
+  }
+
+  const stateKeys = {
+    themeName: STORAGE_THEME, bubbleName: STORAGE_BUBBLE, inputStyle: STORAGE_INPUT,
+    dimming: STORAGE_DIMMING, wpEnabled: STORAGE_WP_ENABLED, customWp: STORAGE_CUSTOM_WP,
+    userAvatar: STORAGE_USER_AVATAR, agentAvatar: STORAGE_AGENT_AVATAR, glassBlur: STORAGE_GLASS_BLUR,
+    avatarSize: STORAGE_AVATAR_SIZE, avatarRadius: STORAGE_AVATAR_RADIUS, liveWp: STORAGE_LIVE_WP,
+    liveAudio: STORAGE_LIVE_AUDIO, livePauseBlur: STORAGE_LIVE_PAUSE_BLUR,
+    performanceMode: 'agy_performance_v1', wallpaperTheme: 'agy_wallpaper_theme_v1',
+    staticWallpaper: 'agy_static_wallpaper_v1', staticLayout: 'agy_static_layout_v1',
+    staticPosition: 'agy_static_position_v1', staticScale: 'agy_static_scale_v1',
+    staticInterval: 'agy_static_interval_v1', staticOrder: 'agy_static_order_v1',
+    staticPlaylist: 'agy_static_playlist_v1', staticFavorites: 'agy_static_favorites_v1',
+    workshop: 'agy_workshop_v1', palette: 'agy_palette_v1',
+    fontFamily: STORAGE_FONT_FAMILY, fontSize: STORAGE_FONT_SIZE, lineHeight: STORAGE_LINE_HEIGHT,
+    letterSpacing: STORAGE_LETTER_SPACING, paragraphSpacing: STORAGE_PARAGRAPH_SPACING, chatWidth: STORAGE_CHAT_WIDTH
+  };
+
+  function syncTypography(st) {
+    const fontStack = resolveFontStack(st.fontFamily);
+    const familyLetterProps = [
+      fontStack && `font-family: ${fontStack} !important;`,
+      st.letterSpacing && `letter-spacing: ${st.letterSpacing}px !important;`
+    ].filter(Boolean).join(' ');
+    const sizeLineProps = [
+      st.fontSize && `font-size: ${st.fontSize}px !important;`,
+      st.lineHeight && `line-height: ${st.lineHeight} !important;`
+    ].filter(Boolean).join(' ');
+    let styleEl = document.getElementById(TYPOGRAPHY_STYLE_ID);
+    if (!familyLetterProps && !sizeLineProps && !st.paragraphSpacing && !st.chatWidth) {
+      styleEl?.remove();
+      return;
+    }
+    const typographyCss = `
+      ${familyLetterProps ? `
+      .agy-shell [data-main-content-body],
+      .agy-shell [data-main-content-body] :is(p, li, td, th, blockquote, h1, h2, h3, h4, strong, em, a),
+      .agy-shell [data-testid="user-message"],
+      .agy-shell [data-testid="user-message"] :is(p, span, div),
+      .agy-shell [data-testid="user-message-bubble"],
+      .agy-shell [data-testid="agent-response"],
+      .agy-shell [data-testid="agent-response"] :is(p, li, td, th, blockquote, h1, h2, h3, h4, strong, em, a),
+      .agy-shell [data-markdown-root],
+      .agy-shell [data-markdown-root] :is(p, li, td, th, blockquote, h1, h2, h3, h4, strong, em, a) { ${familyLetterProps} }` : ''}
+      ${sizeLineProps ? `
+      .agy-shell [data-main-content-body],
+      .agy-shell [data-main-content-body] :is(p, li, td, th, blockquote),
+      .agy-shell [data-testid="user-message"],
+      .agy-shell [data-testid="user-message"] :is(p, div),
+      .agy-shell [data-testid="user-message-bubble"],
+      .agy-shell [data-testid="agent-response"],
+      .agy-shell [data-testid="agent-response"] :is(p, li, td, th, blockquote),
+      .agy-shell [data-markdown-root],
+      .agy-shell [data-markdown-root] :is(p, li, td, th, blockquote) { ${sizeLineProps} }` : ''}
+      ${(familyLetterProps || sizeLineProps) ? `.agy-shell [data-main-content-body] :is(code, pre, kbd, samp), .agy-shell [data-markdown-root] :is(code, pre, kbd, samp) { font-family: ui-monospace, "Cascadia Code", Consolas, monospace !important; letter-spacing: normal !important; }` : ''}
+      ${st.paragraphSpacing ? `.agy-shell [data-testid="agent-response"] :is(p, ul, ol, pre, table, blockquote), .agy-shell [data-markdown-root] :is(p, ul, ol, pre, table, blockquote) { margin-bottom: ${st.paragraphSpacing}px !important; }` : ''}
+      ${st.chatWidth ? `.agy-shell [data-main-content-body], .agy-shell [data-testid="autoscroll-viewport"] > div, .agy-shell [data-main-content-body] div:has([data-testid="agent-input-box"]):not(.contents):not([class*="surface-composer"]), .agy-shell [data-testid="agent-input-box"] { width: 100% !important; max-width: ${st.chatWidth}px !important; margin-inline: auto !important; }` : ''}
+    `;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = TYPOGRAPHY_STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    if (styleEl.textContent !== typographyCss) styleEl.textContent = typographyCss;
+  }
+
   function applyTheme(overrides = {}) {
-    const st = { ...getState(), ...overrides };
-    try {
-      localStorage.setItem(STORAGE_THEME, st.themeName);
-      localStorage.setItem(STORAGE_BUBBLE, st.bubbleName);
-      localStorage.setItem(STORAGE_INPUT, st.inputStyle);
-      localStorage.setItem(STORAGE_DIMMING, String(st.dimming));
-      localStorage.setItem(STORAGE_WP_ENABLED, String(st.wpEnabled));
-      if (overrides.customWp !== undefined) {
-        localStorage.setItem(STORAGE_CUSTOM_WP, overrides.customWp);
-      }
-      if (overrides.userAvatar !== undefined) {
-        localStorage.setItem(STORAGE_USER_AVATAR, overrides.userAvatar);
-      }
-      if (overrides.agentAvatar !== undefined) {
-        localStorage.setItem(STORAGE_AGENT_AVATAR, overrides.agentAvatar);
-      }
-      if (overrides.glassBlur !== undefined) {
-        localStorage.setItem(STORAGE_GLASS_BLUR, String(overrides.glassBlur));
-      }
-      if (overrides.avatarSize !== undefined) {
-        localStorage.setItem(STORAGE_AVATAR_SIZE, String(overrides.avatarSize));
-      }
-      if (overrides.avatarRadius !== undefined) {
-        localStorage.setItem(STORAGE_AVATAR_RADIUS, String(overrides.avatarRadius));
-      }
-      if (overrides.liveWp !== undefined) {
-        localStorage.setItem(STORAGE_LIVE_WP, overrides.liveWp ? JSON.stringify(overrides.liveWp) : '');
-      } else if (st.liveWp && localStorage.getItem(STORAGE_LIVE_WP) === null) {
-        localStorage.setItem(STORAGE_LIVE_WP, JSON.stringify(st.liveWp));
-      }
-      if (overrides.livePauseBlur !== undefined) {
-        localStorage.setItem(STORAGE_LIVE_PAUSE_BLUR, String(Boolean(overrides.livePauseBlur)));
-      }
-      if (overrides.liveAudio !== undefined) {
-        localStorage.setItem(STORAGE_LIVE_AUDIO, String(Boolean(overrides.liveAudio)));
-      }
-    } catch (e) {}
+    if (stopped) return;
+    const previous = getState();
+    const patch = Object.fromEntries(Object.keys(stateKeys)
+      .filter(key => overrides[key] !== undefined).map(key => [key, overrides[key]]));
+    const st = state = normalizeStudio({...previous, ...patch});
+    const patchedKeys = Object.keys(patch);
+    for (const key of patchedKeys) {
+      const val = st[key];
+      try {
+        localStorage.setItem(stateKeys[key], val === null && key === 'liveWp' ? '' :
+          (typeof val === 'object' ? JSON.stringify(val) : String(val)));
+      } catch {}
+    }
+    if (patchedKeys.length) scheduleSaveConfig(st);
+    syncStaticRotation(st);
+    syncThemePanels?.(st, previous);
+    if (nativePreview || (patchedKeys.length && patchedKeys.every(key =>
+      ['workshop', 'staticFavorites', 'staticInterval', 'staticOrder', 'staticPlaylist'].includes(key)))) return;
+    if (patchedKeys.length && patchedKeys.every(key => key === 'fontFamily' || Object.hasOwn(TYPO_RANGES, key)) &&
+      document.getElementById('antigravity-custom-theme-active')) {
+      syncTypography(st);
+      return;
+    }
 
-    scheduleSaveConfig(st);
-
-    const mainTheme = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY];
-    const bubbleTheme = THEMES[st.bubbleName] || mainTheme;
-    const wpUrl = st.customWp || mainTheme.wallpaper || '';
+    const mainTheme = withPalette(THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY], st.palette);
+    const bubbleTheme = withPalette(THEMES[st.bubbleName] || mainTheme, st.palette);
+    const live = st.wpEnabled && st.liveWp;
+    const cover = live && (live.previewFile || (live.type === 'image' && live.relFile));
+    const coverUrl = cover ? buildMediaUrl(live.id, cover) : '';
+    const wpUrl = coverUrl || localVideoPoster(live) || staticWallpaperUrl(st);
+    const layout = live ? 'cover' : st.staticLayout;
+    const imageSize = !live && layout === 'cover' && st.staticScale > 100
+      ? 'var(--agy-static-pixels, cover)' : STATIC_LAYOUTS[layout][1];
+    const imageRepeat = layout === 'tile' ? 'repeat' : 'no-repeat';
 
     const oldLegacy = document.getElementById('antigravity-ho-ly-chibi-theme');
     if (oldLegacy) oldLegacy.remove();
@@ -1046,41 +1302,44 @@
       document.head.appendChild(styleEl);
     }
 
-    const overlayAlpha = mainTheme.clearBackdrop
-      ? Math.min(0.92, Math.max(0.0, ((st.dimming - 10) / 82) * 0.85))
-      : Math.min(0.92, Math.max(0.12, (st.dimming / 100) * 0.78));
+    const overlayAlpha = overlayOpacity(mainTheme, st.dimming);
     const overlayRgb = mainTheme.overlayRgb || '10, 7, 6';
-    const bgPosition = mainTheme.bgPosition || 'center center';
-    const secondaryGlowStop = mainTheme.secondaryGlow
-      ? `, radial-gradient(circle at 22% 72%, ${mainTheme.secondaryGlow} 0%, transparent 55%)`
-      : '';
+    const bgPosition = live ? mainTheme.bgPosition || 'center center' : st.staticPosition;
 
-    const isLiveWpActive = syncLiveWallpaper(st, mainTheme, overlayRgb, overlayAlpha);
+    const isLiveWpActive = syncLiveWallpaper(st, mainTheme, overlayRgb);
     const shellForWp = document.querySelector('.agy-shell');
+    styledShell = shellForWp;
     if (shellForWp) {
-      if (!isLiveWpActive && st.wpEnabled && wpUrl) {
-        if (window.__AGY_LAST_STATIC_WP__ !== wpUrl) {
-          window.__AGY_LAST_STATIC_WP__ = wpUrl;
-          shellForWp.style.setProperty('--agy-static-wp', `url("${wpUrl}")`);
-        }
-      } else if (window.__AGY_LAST_STATIC_WP__) {
-        window.__AGY_LAST_STATIC_WP__ = '';
-        shellForWp.style.removeProperty('--agy-static-wp');
-      }
+      shellForWp.style.setProperty('--agy-overlay-alpha', String(overlayAlpha));
+      shellForWp.style.setProperty('--agy-overlay-top', String(overlayAlpha * 0.85));
+      shellForWp.style.removeProperty('--agy-preview-filter');
+      shellForWp.style.removeProperty('--agy-preview-glass');
+      if (st.wpEnabled && wpUrl) shellForWp.style.setProperty('--agy-static-wp', `url("${wpUrl}")`);
+      else shellForWp.style.removeProperty('--agy-static-wp');
     }
+    syncNativeWallpaperSize(shellForWp, st.wpEnabled && !live && staticNeedsPixels(st) ? wpUrl : '');
 
-    let bgLayers = '';
+    let bgLayers, layerSizes, layerPositions, layerRepeats;
     if (wpUrl) {
-      bgLayers = mainTheme.clearBackdrop
-        ? `linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), var(--agy-static-wp, none)`
-        : `radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)${secondaryGlowStop}, linear-gradient(180deg, rgba(${overlayRgb}, ${overlayAlpha * 0.85}) 0%, rgba(${overlayRgb}, ${overlayAlpha}) 100%), var(--agy-static-wp, none)`;
+      const overlays = [];
+      if (!mainTheme.clearBackdrop) {
+        overlays.push(`radial-gradient(circle at 75% 40%, ${mainTheme.glow} 0%, transparent 65%)`);
+        if (mainTheme.secondaryGlow) overlays.push(`radial-gradient(circle at 22% 72%, ${mainTheme.secondaryGlow} 0%, transparent 55%)`);
+      }
+      const top = mainTheme.clearBackdrop ? '--agy-overlay-alpha' : '--agy-overlay-top';
+      overlays.push(`linear-gradient(180deg, rgba(${overlayRgb}, var(${top})), rgba(${overlayRgb}, var(--agy-overlay-alpha)))`);
+      bgLayers = [...overlays, 'var(--agy-static-wp, none)'].join(', ');
+      layerSizes = [...overlays.map(() => '100% 100%'), imageSize].join(', ');
+      layerPositions = [...overlays.map(() => 'center'), bgPosition].join(', ');
+      layerRepeats = [...overlays.map(() => 'no-repeat'), imageRepeat].join(', ');
     } else {
       bgLayers = mainTheme.pureBg || `radial-gradient(circle at 75% 30%, ${mainTheme.glow} 0%, transparent 60%), linear-gradient(160deg, rgba(${overlayRgb}, 0.96) 0%, #070910 100%)`;
+      layerSizes = 'cover';
+      layerPositions = 'center';
+      layerRepeats = 'no-repeat';
     }
 
-    const shellBgRule = isLiveWpActive
-      ? 'background-color: #070910 !important; background-image: none !important;'
-      : `background-image: ${bgLayers} !important; background-size: cover !important; background-position: ${bgPosition} !important; background-repeat: no-repeat !important; image-rendering: auto !important;`;
+    const shellBgRule = `background-image: ${bgLayers} !important; background-size: ${layerSizes} !important; background-position: ${layerPositions} !important; background-repeat: ${layerRepeats} !important; image-rendering: auto !important;`;
 
     const wpCss = st.wpEnabled ? `
       .agy-shell {
@@ -1129,10 +1388,7 @@
         inset: 0;
         z-index: 0;
         pointer-events: none;
-        background-image: ${bgLayers};
-        background-size: cover;
-        background-position: ${bgPosition};
-        background-repeat: no-repeat;
+        ${shellBgRule}
         clip-path: var(--agy-hole-clip, none);
         will-change: transform;
       }
@@ -1464,7 +1720,7 @@
     if (useUnifiedGlass && typeof syncShellMetrics === 'function') {
       syncShellMetrics();
     }
-    if (useUnifiedGlass && !isLiveWpActive) {
+    if (useUnifiedGlass && !isLiveWpActive && st.glassBlur !== 0) {
       const effectiveBlur = Number.isFinite(st.glassBlur) ? `${st.glassBlur}px` : (mainTheme.headerBlur || '3px');
       syncPrebakedGlass(wpUrl, overlayRgb, overlayAlpha, mainTheme.headerBg || '', effectiveBlur);
     } else {
@@ -1531,11 +1787,11 @@
         z-index: 1;
         pointer-events: none;
         background-color: ${mainTheme.headerBg};
-        background-image: var(--agy-l-glass-bg, none);
-        background-size: cover;
+        background-image: var(--agy-preview-glass, var(--agy-l-glass-bg, none));
+        background-size: ${imageSize};
         background-position: ${bgPosition};
-        background-repeat: no-repeat;
-        backdrop-filter: none !important;
+        background-repeat: ${imageRepeat};
+        backdrop-filter: var(--agy-preview-filter, none) !important;
         will-change: transform;
         clip-path: polygon(
           0 0,
@@ -1794,18 +2050,20 @@
       }
     `;
 
+    syncTypography(st);
     syncTitleBarOverlay(st);
     scheduleTitleBarSync(st);
   }
 
   function syncTitleBarOverlay(stOverride) {
+    if (stopped || nativePreview) return;
     const st = stOverride || getState();
     const activeTh = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
     if (window.electronNative && typeof window.electronNative.setTitleBarOverlay === 'function') {
       try {
         window.electronNative.setTitleBarOverlay({
           color: st.wpEnabled ? '#00000000' : '#111114',
-          symbolColor: (st.wpEnabled && activeTh.isLight) ? '#0f172a' : '#f8fafc'
+          symbolColor: (st.wpEnabled && activeTh.isLight && !st.palette) ? '#0f172a' : '#f8fafc'
         });
       } catch (e) {}
     }
@@ -1813,51 +2071,85 @@
 
   function clearTitleBarTimers() {
     if (Array.isArray(window.__AGY_TBO_TIMERS__)) {
-      window.__AGY_TBO_TIMERS__.forEach(id => clearTimeout(id));
+      window.__AGY_TBO_TIMERS__.forEach(id => cancelLater(id));
     }
     window.__AGY_TBO_TIMERS__ = [];
   }
 
   function scheduleTitleBarSync(stOverride) {
+    if (stopped || nativePreview) return;
     clearTitleBarTimers();
     const st = stOverride || getState();
     syncTitleBarOverlay(st);
     [300, 900, 2000, 4000, 7000].forEach(ms => {
-      window.__AGY_TBO_TIMERS__.push(setTimeout(() => syncTitleBarOverlay(), ms));
+      window.__AGY_TBO_TIMERS__.push(later(() => syncTitleBarOverlay(), ms));
     });
   }
 
-  function removeCustomTheme() {
+  function clearAppearance() {
+    styledShell = null;
     clearTitleBarTimers();
-    if (window.__AGY_SCROLL_AC__) {
-      try { window.__AGY_SCROLL_AC__.abort(); } catch (e) {}
-    }
-    const styleEl = document.getElementById('antigravity-custom-theme-active');
-    if (styleEl) styleEl.remove();
-    const navBtn = document.getElementById('agy-custom-theme-sidebar-btn');
-    if (navBtn) navBtn.remove();
-    const settingsBtn = document.getElementById('agy-custom-theme-settings-btn');
-    if (settingsBtn) settingsBtn.remove();
-    const modal = document.getElementById('agy-custom-theme-modal-backdrop');
-    if (modal) modal.remove();
-    const liveLayer = document.getElementById('agy-live-wp-layer');
-    if (liveLayer) {
-      stopStandaloneSceneEngine();
-      stopVideoElement(liveLayer.querySelector('video'));
-      liveLayer.remove();
-    }
+    releaseMedia();
+    syncPrebakedGlass(null);
+    document.getElementById('antigravity-custom-theme-active')?.remove();
+    document.getElementById(TYPOGRAPHY_STYLE_ID)?.remove();
     const shell = document.querySelector('.agy-shell');
+    syncNativeWallpaperSize(shell, '');
     if (shell) {
       delete shell.dataset.agyHoleActive;
-      shell.style.removeProperty('--agy-hole-clip');
-      shell.style.removeProperty('--agy-l-glass-bg');
-      shell.style.removeProperty('--agy-static-wp');
+      delete shell.dataset.agySideGlass;
+      for (const key of ['hole-clip','static-wp','l-glass-bg','overlay-alpha','overlay-top','preview-filter','preview-glass','hdr-h','sidebar-w','side-l','side-t','side-r','side-b']) {
+        shell.style.removeProperty('--agy-' + key);
+      }
     }
-    window.__AGY_LAST_STATIC_WP__ = '';
-    if (window.electronNative && typeof window.electronNative.setTitleBarOverlay === 'function') {
-      try {
-        window.electronNative.setTitleBarOverlay({ color: '#111114', symbolColor: '#f8fafc' });
-      } catch (e) {}
+    try { window.electronNative?.setTitleBarOverlay({color:'#111114',symbolColor:'#f8fafc'}); } catch {}
+  }
+
+  function isNativePreview() { return nativePreview; }
+
+  function setNativePreview(value) {
+    if (stopped || Boolean(value) === nativePreview) return;
+    nativePreview = Boolean(value);
+    syncStaticRotation(getState());
+    if (nativePreview) clearAppearance();
+    else { applyTheme(); tick(); }
+  }
+
+  function removeCustomTheme() {
+    if (stopped) return;
+    if (window.__AGY_SAVE_CFG_TIMER__ && !window.__AGY_SUPPRESS_SAVE__) {
+      try { window.agySaveThemeConfig?.(JSON.stringify(getState())); } catch {}
+    }
+    disposePanel?.();
+    disposePanel = null;
+    stopped = true;
+    panelVersion++;
+    listeners.abort();
+    window.__AGY_SCROLL_AC__?.abort();
+    window.__AGY_SCROLL_AC__ = null;
+    for (const name of ['__AGY_MODAL_OBSERVER__','__AGY_SHELL_RO__','__AGY_WE_CARD_OBSERVER__']) {
+      window[name]?.disconnect();
+      window[name] = null;
+    }
+    timers.forEach(id => clearTimeout(id));
+    timers.clear();
+    frames.forEach(id => cancelAnimationFrame(id));
+    frames.clear();
+    for (const pending of bridgePending.values()) pending.reject(new Error('主题已停止'));
+    bridgePending.clear();
+    clearAppearance();
+    glassCache.clear();
+    glassShell = metricsShell = null;
+    window.__AGY_WE_PARALLAX_BOUND__ = false;
+    window.__AGY_SAVE_CFG_TIMER__ = window.__AGY_TICK_TIMER__ = 0;
+    window.__AGY_HOLE_EL__ = window.__AGY_SIDE_EL__ = null;
+    document.querySelectorAll('[data-agy-scroll-bound]').forEach(el => {
+      delete el.dataset.agyScrollBound;
+      el.classList.remove('agy-scrolled');
+    });
+    document.querySelectorAll('[data-agy-tbo-mounted]').forEach(el => delete el.dataset.agyTboMounted);
+    for (const id of ['agy-custom-theme-sidebar-btn','agy-custom-theme-settings-btn','agy-custom-theme-modal-backdrop']) {
+      document.getElementById(id)?.remove();
     }
   }
 
@@ -1865,7 +2157,9 @@
   window.__ANTIGRAVITY_REMOVE_CUSTOM_THEME__ = removeCustomTheme;
   window.__ANTIGRAVITY_OPEN_THEME_MODAL__ = openCustomThemeModal;
   window.__ANTIGRAVITY_SYNC_EXTERNAL_CONFIG__ = (cfg) => {
-    if (!cfg || typeof cfg !== 'object') return;
+    if (stopped || !cfg || typeof cfg !== 'object') return;
+    cancelLater(window.__AGY_SAVE_CFG_TIMER__);
+    window.__AGY_SAVE_CFG_TIMER__ = 0;
     window.__AGY_SUPPRESS_SAVE__ = true;
     try {
       applyTheme(cfg);
@@ -1884,6 +2178,7 @@
   }
 
   function openCustomThemeModal() {
+    if (stopped) return;
     let backdrop = document.getElementById('agy-custom-theme-modal-backdrop');
     if (!backdrop) {
       backdrop = document.createElement('div');
@@ -1898,29 +2193,276 @@
         backdrop-filter: none;
       `;
 
-      const initW = Math.min(920, Math.max(460, Math.round(window.innerWidth * 0.80)));
-      const initH = Math.min(660, Math.max(340, Math.round(window.innerHeight * 0.78)));
+      const initW = Math.min(860, Math.max(300, Math.round(window.innerWidth * 0.78)), window.innerWidth - 24);
+      const initH = Math.min(620, Math.max(240, Math.round(window.innerHeight * 0.76)));
       const initLeft = Math.max(12, Math.round((window.innerWidth - initW) / 2));
       const initTop = Math.max(38, Math.min(window.innerHeight - initH - 12, Math.round((window.innerHeight - initH) / 2)));
 
       backdrop.innerHTML = `
-        <div id="agy-custom-theme-modal-dialog" style="position: fixed; left: ${initLeft}px; top: ${initTop}px; width: ${initW}px; height: ${initH}px; min-width: 420px; min-height: 48px; max-width: 96vw; max-height: calc(100vh - 44px); resize: both; pointer-events: auto; -webkit-app-region: no-drag; background: rgba(16, 12, 11, 0.94); border: 1.2px solid rgba(212, 148, 106, 0.35); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82), 0 0 32px rgba(224, 142, 85, 0.25); font-family: system-ui, -apple-system, sans-serif;">
-          <div id="agy-custom-theme-modal-header" title="按住此处可拖动面板位置，拖动右下角可缩放大小" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: rgba(22, 16, 14, 0.88); cursor: move; user-select: none; -webkit-app-region: no-drag;">
-            <div style="display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden;">
+        <style>
+          #agy-custom-theme-modal-dialog { container-type: inline-size; }
+          @container (max-width: 520px) {
+            #agy-theme-scroll-container, #agy-view-typo { padding: 10px 12px !important; }
+          }
+          .agy-wallpaper-view {
+            --we-surface: #18212e;
+            --we-border: #394759;
+            --we-muted: #b6c2d0;
+            --we-accent: #ecc28e;
+            min-height: 100%; flex-direction: column; gap: 12px; padding: 16px;
+            background: #111823; color: #f2f4f7; color-scheme: dark;
+            font: 13px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+          }
+          .agy-wallpaper-view, .agy-wallpaper-view * { box-sizing: border-box; }
+          .agy-wallpaper-view [hidden] { display: none !important; }
+          .agy-wallpaper-view :is(h2,p) { margin: 0; }
+          .agy-wallpaper-view h2 { color: inherit; font-size: 15px; font-weight: 650; line-height: 1.35; }
+          .agy-wallpaper-view :is(button,input,select,summary):focus-visible { outline: 2px solid #a6d6f4; outline-offset: 2px; }
+          .agy-wallpaper-view :is(button,select,summary,input[type=range],input[type=checkbox]) { cursor: pointer; }
+          .agy-wallpaper-view button:disabled { opacity: .55; cursor: default; }
+          .agy-wallpaper-view input { accent-color: var(--we-accent); }
+          .agy-wallpaper-view .we-surface { min-width: 0; background: var(--we-surface); border: 1px solid var(--we-border); border-radius: 12px; }
+          .agy-wallpaper-view .we-button, .agy-wallpaper-view .we-field {
+            min-height: 34px; min-width: 0; max-width: 100%; border: 1px solid var(--we-border); border-radius: 7px;
+            background: #222d3b; color: inherit; font: inherit; padding: 5px 10px;
+          }
+          .agy-wallpaper-view .we-button { white-space: nowrap; }
+          .agy-wallpaper-view .we-button:hover:enabled { background: #314053; }
+          .agy-wallpaper-view .we-primary { border-color: var(--we-accent); background: var(--we-accent); color: #241a10; font-weight: 650; }
+          .agy-wallpaper-view .we-primary:hover:enabled { background: #f4d5b1; }
+          .agy-wallpaper-view .we-field { background: #131b27; }
+          .agy-wallpaper-view .we-field::placeholder { color: var(--we-muted); }
+          #agy-we-current { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px; }
+          #agy-we-current-cover { width: 128px; aspect-ratio: 16 / 9; flex: none; }
+          .agy-wallpaper-view .we-current-info { flex: 1 1 170px; min-width: 0; display: grid; align-content: center; gap: 4px; }
+          .agy-wallpaper-view .we-current-label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: var(--we-muted); font-size: 12px; }
+          #agy-we-now-state { color: var(--we-accent); }
+          #agy-we-now-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+          .agy-wallpaper-view .we-meta, .agy-wallpaper-view .we-message { color: var(--we-muted); font-size: 12px; overflow-wrap: anywhere; }
+          #agy-we-media-error { color: #f1ce9d; padding: 0 3px; }
+          #agy-we-browser { display: grid; grid-template-columns: minmax(245px, .88fr) minmax(0, 1.55fr); gap: 12px; align-items: start; }
+          .agy-wallpaper-view .we-pane { padding: 13px; display: grid; align-content: start; gap: 10px; }
+          .agy-wallpaper-view .we-pane-head, .agy-wallpaper-view .we-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+          .agy-wallpaper-view .we-pane-head { justify-content: space-between; }
+          .agy-wallpaper-view .we-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+          .agy-wallpaper-view .we-toggles .we-row { justify-content: flex-start; }
+          .agy-wallpaper-view .we-actions > * { max-width: 100%; }
+          .agy-wallpaper-view .we-search-tools { display: grid; grid-template-columns: minmax(90px, 1fr) auto; gap: 7px; }
+          #agy-we-cat-bar { display: flex; flex-wrap: wrap; gap: 4px; }
+          .agy-wallpaper-view .agy-we-cat-pill { border-color: transparent; background: transparent; color: var(--we-muted); min-height: 32px; padding-inline: 8px; }
+          .agy-wallpaper-view .agy-we-cat-pill[aria-pressed=true] { border-color: #8a7153; background: #372e26; color: #f0cfab; }
+          #agy-we-import-progress { width: 100%; height: 6px; accent-color: var(--we-accent); }
+          #agy-we-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr)); gap: 9px; }
+          .agy-wallpaper-view .we-empty { grid-column: 1 / -1; display: grid; justify-items: start; gap: 6px; border-top: 1px solid var(--we-border); padding-block: 12px 3px; }
+          .agy-wallpaper-view .we-empty strong { font-weight: 650; }
+          .agy-wallpaper-view .agy-we-more { grid-column: 1 / -1; justify-self: start; }
+          .agy-wallpaper-view .we-card-shell { display: grid; align-content: start; min-width: 0; border: 1px solid var(--we-border); border-radius: 9px; background: #202b39; }
+          .agy-wallpaper-view .we-card-shell:hover { border-color: #9caabd; }
+          .agy-wallpaper-view .we-card-shell:has(> :is(.agy-we-card,.agy-sw-card)[aria-pressed=true]) { border-color: var(--we-accent); }
+          .agy-wallpaper-view :is(.agy-we-card,.agy-sw-card) {
+            display: grid; text-align: left; padding: 0; min-width: 0; color: inherit; font: inherit;
+            border: 0; border-radius: 8px 8px 0 0; background: transparent; overflow: hidden;
+          }
+          .agy-wallpaper-view .we-card-footer { display: flex; align-items: center; justify-content: space-between; min-height: 32px; gap: 5px; padding: 0 8px 5px; }
+          .agy-wallpaper-view .we-delete-video { min-height: 26px; padding: 2px 6px; color: #f0b5b2; font-size: 12px; }
+          .agy-wallpaper-view .agy-we-card-thumb { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; min-width: 0; overflow: hidden; background: #111b29; color: #a5b5c9; }
+          #agy-we-current .agy-we-card-thumb { border-radius: 7px; }
+          .agy-wallpaper-view .agy-we-card-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+          .agy-wallpaper-view .we-thumb-symbol { font-size: 18px; }
+          .agy-wallpaper-view .agy-we-check-slot { position: absolute; right: 6px; top: 6px; background: #241a10; color: #ffe0b9; border-radius: 4px; padding: 2px 6px; font-size: 11px; }
+          .agy-wallpaper-view .agy-we-check-slot:empty { display: none; }
+          .agy-wallpaper-view .we-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 3.5em; padding: 5px 8px 0; overflow: hidden; overflow-wrap: anywhere; }
+          #agy-we-delete-confirm {
+            max-width: min(410px, calc(100vw - 34px)); padding: 18px; background: var(--we-surface);
+            color: #f2f4f7; border: 1px solid var(--we-border); border-radius: 12px; pointer-events: auto;
+          }
+          #agy-we-delete-confirm::backdrop { background: rgba(8, 13, 20, .72); }
+          #agy-we-delete-confirm form { display: grid; gap: 9px; }
+          #agy-we-delete-confirm .we-actions { justify-content: flex-end; margin-top: 6px; }
+          #agy-we-delete-confirm .we-danger { background: #682f2f; border-color: #a25955; color: #ffe9e6; }
+          #agy-we-delete-confirm .we-danger:hover { background: #833b3b; }
+          .agy-wallpaper-view .we-row { display: flex; justify-content: space-between; align-items: center; min-height: 30px; gap: 7px; min-width: 0; }
+          .agy-wallpaper-view .we-lbl { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+          .agy-wallpaper-view .we-chk { flex: none; width: 16px; height: 16px; }
+          .agy-wallpaper-view .we-rng-wrap { display: flex; align-items: center; gap: 7px; flex: 0 1 56%; min-width: 76px; }
+          .agy-wallpaper-view input[type=range] { min-width: 0; width: 100%; margin: 0; }
+          .agy-wallpaper-view .we-num { min-width: 31px; text-align: right; font-size: 12px; color: var(--we-muted); font-variant-numeric: tabular-nums; }
+          .agy-wallpaper-view .we-sel { flex: 0 1 57%; min-width: 0; }
+          .agy-wallpaper-view .we-inspector-top, .agy-wallpaper-view .we-advanced { border-top: 1px solid var(--we-border); margin-top: 7px; padding-top: 7px; }
+          .agy-wallpaper-view .we-advanced summary { color: #e5d0b6; padding-block: 4px; }
+          .agy-wallpaper-view .we-advanced .we-actions { margin-top: 7px; }
+          .agy-wallpaper-view .we-button[aria-pressed=true] { border-color: var(--we-accent); color: var(--we-accent); }
+          @container (max-width: 610px) {
+            .agy-wallpaper-view { padding: 11px; }
+            #agy-we-browser { grid-template-columns: minmax(0, 1fr); }
+            #agy-we-current-cover { width: 92px; }
+          }
+          @container (max-width: 345px) {
+            #agy-we-current-cover { width: 78px; }
+            .agy-wallpaper-view .we-current-info { flex-basis: 128px; }
+            .agy-wallpaper-view .we-search-tools { grid-template-columns: minmax(0, 1fr); }
+          }
+          #agy-custom-theme-modal-header {
+            display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 7px;
+          }
+          .agy-modal-brand, .agy-modal-actions { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+          .agy-modal-nav {
+            display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; justify-self: start;
+            background: #101721; border: 1px solid rgba(255,255,255,.1); border-radius: 8px;
+          }
+          .agy-modal-nav button {
+            border: 0; border-radius: 5px; min-height: 29px; padding: 4px 8px; cursor: pointer;
+            background: transparent; color: #c0c9d3; font: 12px/1.3 system-ui, "Microsoft YaHei", sans-serif; white-space: nowrap;
+          }
+          .agy-modal-nav button:hover { background: #263243; }
+          .agy-modal-nav button[aria-pressed=true] { background: #3b3026; color: #f3d4ad; font-weight: 640; }
+          .agy-modal-nav button:focus-visible { outline: 2px solid #a6d6f4; outline-offset: 1px; }
+          .agy-sw-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(258px, 34%); grid-template-rows: max-content 1fr; grid-template-areas: "current controls" "library controls"; align-items: start; gap: 12px; }
+          #agy-sw-current { grid-area: current; display: grid; grid-template-columns: minmax(116px, 45%) minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px; }
+          #agy-sw-preview { position: relative; min-width: 0; aspect-ratio: 16 / 10; border: 1px solid var(--we-border); border-radius: 7px; background-color: #0d141e; overflow: hidden; }
+          #agy-sw-preview::before { content: ""; position: absolute; inset: 0; background: var(--agy-sw-preview-shade, transparent); pointer-events: none; }
+          #agy-sw-image { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+          #agy-sw-preview > .we-meta { position: absolute; z-index: 1; inset: auto 5px 5px auto; padding: 2px 5px; border-radius: 4px; color: #d9e1ed; background: #141d29; }
+          #agy-sw-preview.aw-over { outline: 2px solid var(--we-accent); outline-offset: 2px; }
+          .agy-sw-settings { display: grid; min-width: 0; gap: 6px; }
+          .agy-sw-settings h2 { overflow-wrap: anywhere; }
+          .agy-sw-settings .we-actions { margin-top: 2px; }
+          #agy-sw-status, #agy-sw-progress { grid-column: 1 / -1; width: 100%; }
+          #agy-sw-library { grid-area: library; display: grid; gap: 9px; padding: 12px; }
+          #agy-sw-library .we-pane-head { justify-content: space-between; }
+          .agy-sw-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+          #agy-sw-filter { display: flex; gap: 3px; flex-wrap: wrap; }
+          #agy-sw-filter .we-button { min-height: 29px; border-color: transparent; padding: 3px 8px; background: transparent; color: var(--we-muted); }
+          #agy-sw-filter .we-button[aria-pressed=true] { border-color: #6f5740; background: #3b3026; color: #f7d4a9; }
+          #agy-sw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 124px), 1fr)); gap: 8px; }
+          #agy-sw-grid .we-card-shell { position: relative; overflow: hidden; }
+          #agy-sw-grid .agy-sw-card { display: grid; width: 100%; text-align: left; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; }
+          #agy-sw-grid .agy-we-card-thumb { aspect-ratio: 3 / 2; }
+          #agy-sw-grid .we-card-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 8px; }
+          #agy-sw-grid .agy-we-check-slot { top: 5px; left: 5px; right: auto; }
+          #agy-sw-grid [aria-busy=true] .agy-we-check-slot { background: #18212e; }
+          #agy-sw-grid :focus-visible { outline-offset: -2px; }
+          .agy-sw-favorite { position: absolute; top: 5px; right: 5px; min-width: 29px; min-height: 28px; border: 1px solid #6c7684; border-radius: 6px; background: #17212e; color: #ecf1f7; font: 17px/1 system-ui; }
+          .agy-sw-favorite[aria-pressed=true] { color: #f6cb87; border-color: #c79252; }
+          .agy-sw-card .agy-we-card-thumb { background-image: linear-gradient(135deg, #202c3b, #151d29); }
+          #agy-sw-pages { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+          #agy-sw-empty { border: 1px dashed var(--we-border); border-radius: 7px; padding: 12px; }
+          #agy-sw-controls { grid-area: controls; display: grid; gap: 10px; align-self: start; min-width: 0; }
+          #agy-sw-controls .we-surface { display: grid; gap: 8px; padding: 12px; }
+          #agy-sw-controls .we-pane-head { justify-content: space-between; }
+          #agy-sw-layout-reset { min-height: 26px; font-size: 11px; padding-block: 2px; }
+          .agy-sw-layout-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+          .agy-sw-layout-grid button { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 45px; padding: 3px; border: 1px solid var(--we-border); border-radius: 6px; background: #131b27; color: var(--we-muted); font: 11px/1.2 system-ui, "Microsoft YaHei", sans-serif; }
+          .agy-sw-layout-grid button[aria-pressed=true], .agy-sw-point-grid button[aria-pressed=true] { color: #f6d7b3; border-color: #b58d5c; background: #3b3026; }
+          .agy-sw-layout-art { position: relative; display: block; width: 26px; height: 15px; overflow: hidden; border: 1px solid currentColor; border-radius: 3px; }
+          .agy-sw-layout-art::before { content: ""; position: absolute; inset: var(--sw-art, 2px); border-radius: 1px; background: currentColor; opacity: .75; }
+          [data-sw-layout=cover] { --sw-art: 1px -3px; }
+          [data-sw-layout=contain] { --sw-art: 2px 5px; }
+          [data-sw-layout=fit] { --sw-art: 3px 7px; }
+          [data-sw-layout=stretch] { --sw-art: 0; }
+          [data-sw-layout=center] { --sw-art: 4px 9px; }
+          [data-sw-layout=tile] .agy-sw-layout-art::before { inset: 1px; background: repeating-conic-gradient(currentColor 0% 25%, transparent 0% 50%) 0 0 / 8px 8px; }
+          .agy-sw-placement { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 6px 0; }
+          .agy-sw-point-grid { display: grid; grid-template-columns: repeat(3, 24px); gap: 2px; }
+          .agy-sw-point-grid button { min-height: 23px; color: #b6c2d0; border: 1px solid var(--we-border); border-radius: 3px; background: #131b27; padding: 0; }
+          #agy-sw-controls .we-field { max-width: 60%; }
+          #agy-sw-controls .we-lbl { min-width: 0; }
+          #agy-sw-controls .we-rng-wrap { min-width: 0; }
+          #agy-sw-controls .we-rng-wrap input { min-width: 35px; }
+          @container (max-width: 655px) {
+            .agy-sw-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "current" "library" "controls"; }
+            #agy-sw-controls { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); align-items: start; }
+          }
+          @container (max-width: 375px) {
+            #agy-view-static { padding: 10px; }
+            #agy-sw-current { grid-template-columns: minmax(0, 1fr); }
+            #agy-sw-preview { max-height: 145px; }
+            #agy-sw-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+          }
+          #agy-we-local-tools { display: grid; gap: 7px; padding-top: 6px; }
+          #agy-we-local-tools .aw-row { display: flex; flex-wrap: wrap; gap: 6px; }
+          #agy-we-local-tools select[data-key=media] { flex: 1 1 125px; }
+          #agy-we-performance label { justify-content: flex-start; }
+          #agy-we-performance select { min-height: 30px; padding-inline: 6px; }
+          #agy-theme-scroll-container {
+            background: #111823; color: #f2f4f7; color-scheme: dark;
+            font: 13px/1.45 system-ui, "Microsoft YaHei", sans-serif; padding: 16px;
+          }
+          #agy-theme-scroll-container .agy-studio-section {
+            min-width: 0; border: 1px solid #394759; border-radius: 12px; background: #18212e;
+            padding: 13px; margin-bottom: 12px;
+          }
+          #agy-theme-scroll-container :is(h2,h3) { margin: 0 0 8px; color: #f2f4f7; font-weight: 650; }
+          #agy-theme-scroll-container h2 { font-size: 15px; }
+          #agy-theme-scroll-container h3 { font-size: 13px; }
+          #agy-theme-scroll-container .agy-studio-heading { color: #eed1ae; cursor: pointer; font-weight: 620; }
+          #agy-theme-scroll-container details[open] > summary { margin-bottom: 12px; }
+          #agy-theme-scroll-container .agy-studio-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr)); gap: 8px; }
+          #agy-theme-scroll-container .agy-studio-group + .agy-studio-group { margin-top: 14px; }
+          #agy-theme-scroll-container .agy-studio-action {
+            border: 1px solid #455569; border-radius: 7px; min-height: 32px; padding: 4px 9px;
+            background: #222d3b; color: inherit; font: inherit; cursor: pointer;
+          }
+          #agy-theme-scroll-container .agy-studio-action:hover { background: #314053; }
+          #agy-import-text { background: #131b27; color: #f2f4f7; border: 1px solid #455569; border-radius: 7px; padding: 6px 8px; }
+          #agy-studio-workshop-host .agy-workshop { padding: 13px; margin-bottom: 12px; background: #18212e; border-color: #394759; }
+          #agy-studio-workshop-host .aw-head { padding-bottom: 8px; }
+          #agy-studio-workshop-host .aw-grid { margin-top: 10px; }
+          #agy-studio-workshop-host .aw-presets { margin-top: 10px; padding-top: 8px; }
+          @container (min-width: 620px) {
+            #agy-studio-workshop-host .aw-grid > .aw-group {
+              grid-template-columns: minmax(175px, 1fr) minmax(175px, auto); column-gap: 14px; align-content: center;
+            }
+            #agy-studio-workshop-host .aw-sample { grid-row: span 2; }
+          }
+          #agy-theme-scroll-container :is(.agy-preset-card, .agy-bubble-card, .agy-input-card) {
+            min-width: 0; border: 1px solid #455569; border-radius: 8px; background: #202b39;
+            color: inherit; font: inherit; text-align: left; cursor: pointer;
+          }
+          #agy-theme-scroll-container :is(.agy-preset-card, .agy-bubble-card, .agy-input-card)[aria-pressed=true] { border-color: #ecc28e; }
+          #agy-theme-scroll-container :is(button,summary,input,select,textarea):focus-visible { outline: 2px solid #a6d6f4; outline-offset: 2px; }
+          @container (max-width: 615px) {
+            #agy-custom-theme-modal-header { grid-template-columns: minmax(0,1fr) auto; }
+            .agy-modal-nav { grid-row: 2; grid-column: 1 / -1; justify-self: stretch; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+            .agy-modal-nav button { padding-inline: 2px; }
+          }
+          #agy-modal-resize-grip {
+            position: absolute;
+            right: 2px;
+            bottom: 2px;
+            width: 18px;
+            height: 18px;
+            cursor: nwse-resize;
+            z-index: 5;
+            display: flex;
+            align-items: flex-end;
+            justify-content: flex-end;
+            padding: 3px;
+            color: rgba(255, 255, 255, 0.55);
+            user-select: none;
+          }
+          #agy-modal-resize-grip:hover { color: rgba(255, 255, 255, 0.95); }
+        </style>
+        <div id="agy-custom-theme-modal-dialog" role="dialog" aria-label="主题工作室" tabindex="-1" style="position: fixed; left: ${initLeft}px; top: ${initTop}px; width: ${initW}px; height: ${initH}px; box-sizing: border-box; min-width: min(280px, calc(100vw - 24px)); min-height: 48px; max-width: calc(100vw - 24px); max-height: calc(100vh - 44px); pointer-events: auto; -webkit-app-region: no-drag; background: rgba(16, 12, 11, 0.94); border: 1.2px solid rgba(212, 148, 106, 0.35); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82), 0 0 32px rgba(224, 142, 85, 0.25); font-family: system-ui, -apple-system, sans-serif;">
+          <div id="agy-custom-theme-modal-header" title="按住此处可拖动面板位置，拖动右下角手柄可任意缩放大小" style="flex-shrink: 0; align-items: center; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); background: #101827; cursor: move; user-select: none; -webkit-app-region: no-drag;">
+            <div class="agy-modal-brand">
               <span style="font-size: 13px; color: #a1a1aa; cursor: move; flex-shrink: 0;">⋮⋮</span>
-              <span style="font-size: 14px; font-weight: 600; color: #f4f4f5; white-space: nowrap; flex-shrink: 0;">主题工作室</span>
-              <div style="display: flex; align-items: center; gap: 4px; background: rgba(0, 0, 0, 0.36); padding: 2px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.1); flex-shrink: 0;">
-                <button id="agy-tab-we-btn" type="button" style="padding: 4px 10px; border-radius: 6px; border: none; font-size: 12px; font-weight: 600; cursor: pointer; background: rgba(224, 142, 85, 0.24); color: #ffffff; white-space: nowrap; transition: all 0.15s ease;">🎬 动态壁纸</button>
-                <button id="agy-tab-studio-btn" type="button" style="padding: 4px 10px; border-radius: 6px; border: none; font-size: 12px; font-weight: 500; cursor: pointer; background: transparent; color: #a1a1aa; white-space: nowrap; transition: all 0.15s ease;">🎨 界面设置</button>
-              </div>
+              <span style="font-size: 13.5px; font-weight: 600; color: #f4f4f5; white-space: nowrap; flex-shrink: 0;">主题工作室</span>
             </div>
-            <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto;">
-              <button id="agy-modal-collapse-btn" type="button" title="收起/展开面板，方便直接看后面 Antigravity 实时效果" style="padding: 4px 9px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;">👁 收起</button>
-              <button id="agy-kill-restore-btn" type="button" title="立即恢复 Antigravity 原始界面，并在本次会话停止主题引擎" style="padding: 4px 9px; border-radius: 7px; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;">⚡ 恢复原版</button>
+            <nav class="agy-modal-nav" aria-label="工作室导航">
+              <button id="agy-tab-static-btn" type="button" aria-controls="agy-view-static" aria-pressed="false">静态壁纸</button>
+              <button id="agy-tab-we-btn" type="button" aria-controls="agy-view-we" aria-pressed="false">动态壁纸</button>
+              <button id="agy-tab-studio-btn" type="button" aria-controls="agy-theme-scroll-container" aria-pressed="true">界面设置</button>
+              <button id="agy-tab-typo-btn" type="button" aria-controls="agy-view-typo" aria-pressed="false">字体排版</button>
+            </nav>
+            <div class="agy-modal-actions">
+              <button id="agy-modal-collapse-btn" type="button" title="收起/展开面板，方便直接看后面 Antigravity 实时效果" style="padding: 4px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;">👁 收起</button>
+              <button id="agy-kill-restore-btn" type="button" title="立即恢复 Antigravity 原始界面，并在本次会话停止主题引擎" style="padding: 4px 8px; border-radius: 7px; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;">⚡ 恢复原版</button>
               <button id="agy-theme-modal-close-btn" type="button" title="关闭面板 (ESC)" style="background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.55); color: #fecaca; cursor: pointer; width: 28px; height: 28px; border-radius: 7px; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0; transition: all 0.15s ease;">✕</button>
             </div>
           </div>
           <div id="agy-theme-modal-body" style="flex: 1; min-height: 0; overflow-y: auto;"></div>
+          <div id="agy-modal-resize-grip" title="按住此处拖拽缩放窗口大小"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M9 1L1 9M9 5L5 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></div>
         </div>
       `;
 
@@ -1930,33 +2472,67 @@
       const header = backdrop.querySelector('#agy-custom-theme-modal-header');
       const bodyEl = backdrop.querySelector('#agy-theme-modal-body');
       const collapseBtn = backdrop.querySelector('#agy-modal-collapse-btn');
+      const resizeGrip = backdrop.querySelector('#agy-modal-resize-grip');
       const listenerOpts = window.__AGY_SCROLL_AC__ ? { signal: window.__AGY_SCROLL_AC__.signal } : undefined;
 
       let dragging = false;
       let dragOffX = 0;
       let dragOffY = 0;
+      let dialogWidth = 0;
+      let resizing = false;
+      let resizeStartX = 0;
+      let resizeStartY = 0;
+      let resizeStartW = 0;
+      let resizeStartH = 0;
       if (header && dialog) {
         header.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
           if (e.target.closest('button, input, select, textarea, a, label')) return;
           const rect = dialog.getBoundingClientRect();
           dragging = true;
+          dialogWidth = rect.width;
           dragOffX = e.clientX - rect.left;
           dragOffY = e.clientY - rect.top;
           e.preventDefault();
         });
-        window.addEventListener('mousemove', (e) => {
-          if (!dragging) return;
-          const rect = dialog.getBoundingClientRect();
+        const updateDrag = oncePerFrame(e => {
           const maxLeft = Math.max(0, window.innerWidth - 120);
           const maxTop = Math.max(36, window.innerHeight - 48);
-          const nextLeft = Math.max(-rect.width + 120, Math.min(maxLeft, e.clientX - dragOffX));
+          const nextLeft = Math.max(-dialogWidth + 120, Math.min(maxLeft, e.clientX - dragOffX));
           const nextTop = Math.max(36, Math.min(maxTop, e.clientY - dragOffY));
           dialog.style.left = Math.round(nextLeft) + 'px';
           dialog.style.top = Math.round(nextTop) + 'px';
-        }, listenerOpts);
+        });
+        window.addEventListener('mousemove', e => { if (dragging) updateDrag(e); }, listenerOpts);
         window.addEventListener('mouseup', () => {
           dragging = false;
+        }, listenerOpts);
+      }
+      if (resizeGrip && dialog) {
+        resizeGrip.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          const rect = dialog.getBoundingClientRect();
+          resizing = true;
+          resizeStartX = e.clientX;
+          resizeStartY = e.clientY;
+          resizeStartW = rect.width;
+          resizeStartH = rect.height;
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        const updateResize = oncePerFrame(e => {
+          const rect = dialog.getBoundingClientRect();
+          const maxW = Math.max(280, window.innerWidth - rect.left - 12);
+          const maxH = Math.max(180, window.innerHeight - rect.top - 12);
+          const nextW = Math.max(280, Math.min(maxW, Math.round(resizeStartW + (e.clientX - resizeStartX))));
+          const nextH = Math.max(180, Math.min(maxH, Math.round(resizeStartH + (e.clientY - resizeStartY))));
+          dialog.style.width = nextW + 'px';
+          dialog.style.height = nextH + 'px';
+          savedHeight = dialog.style.height;
+        });
+        window.addEventListener('mousemove', e => { if (resizing) updateResize(e); }, listenerOpts);
+        window.addEventListener('mouseup', () => {
+          resizing = false;
         }, listenerOpts);
       }
 
@@ -1969,20 +2545,25 @@
             savedHeight = dialog.style.height || (dialog.getBoundingClientRect().height + 'px');
             bodyEl.style.display = 'none';
             dialog.style.height = 'auto';
-            dialog.style.resize = 'none';
+            if (resizeGrip) resizeGrip.style.display = 'none';
             collapseBtn.textContent = '👁 展开';
           } else {
             bodyEl.style.display = 'block';
             dialog.style.height = savedHeight;
-            dialog.style.resize = 'both';
+            if (resizeGrip) resizeGrip.style.display = 'flex';
             collapseBtn.textContent = '👁 收起';
           }
         });
       }
 
-      backdrop.querySelector('#agy-theme-modal-close-btn').addEventListener('click', () => {
+      function closePanel() {
         backdrop.style.display = 'none';
-      });
+        panelVersion++;
+        disposePanel?.(true);
+        disposePanel = null;
+        if (backdrop.previousFocus?.isConnected) backdrop.previousFocus.focus({ preventScroll: true });
+      }
+      backdrop.querySelector('#agy-theme-modal-close-btn').addEventListener('click', closePanel);
       const killRestoreBtn = backdrop.querySelector('#agy-kill-restore-btn');
       if (killRestoreBtn) {
         killRestoreBtn.addEventListener('click', () => {
@@ -1991,124 +2572,340 @@
         });
       }
       window.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && backdrop.style.display !== 'none') {
-          backdrop.style.display = 'none';
+        if (e.key === 'Escape' && backdrop.style.display !== 'none' && !backdrop.querySelector('dialog[open]')) {
+          closePanel();
         }
       }, listenerOpts);
     }
 
-    backdrop.style.display = 'block';
     const body = backdrop.querySelector('#agy-theme-modal-body');
+    if (!body.hasChildNodes() || backdrop.style.display === 'none') backdrop.previousFocus = document.activeElement;
+    backdrop.style.display = 'block';
     renderThemePanels(body);
+    backdrop.querySelector('#agy-custom-theme-modal-dialog').focus({ preventScroll: true });
   }
 
   function renderThemePanels(container) {
+    if (!container || stopped) return;
+    disposePanel?.();
+    const version = ++panelVersion;
+    const currentPanel = () => !stopped && version === panelVersion && container.isConnected;
+    window.__AGY_WE_CARD_OBSERVER__?.disconnect();
     const st = getState();
-    const mainTheme = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY];
+    const mainTheme = withPalette(THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY], st.palette);
     const effUserAv = st.userAvatar === 'none' ? '' : (st.userAvatar || mainTheme.userAvatar || '');
     const effAgentAv = st.agentAvatar === 'none' ? '' : (st.agentAvatar || mainTheme.agentAvatar || '');
 
     container.innerHTML = `
-      <div id="agy-view-we" style="display: flex; flex-direction: column; height: 100%; padding: 18px 24px 22px 24px; box-sizing: border-box; color: #f4f4f5;">
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; margin-bottom: 14px; border-radius: 12px; border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'};">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <div id="agy-we-cat-bar" style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
-              <button type="button" class="agy-we-cat-pill" data-cat="all" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid #f4f4f5; background: rgba(255,255,255,0.16); color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer;">全部</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="video" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">视频 60fps</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="scene" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">场景 4K</button>
-              <button type="button" class="agy-we-cat-pill" data-cat="web" style="padding: 4px 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #d4d4d8; font-size: 12px; cursor: pointer;">网页</button>
+      <section id="agy-view-static" class="agy-wallpaper-view" aria-label="静态壁纸设置" style="display: none;">
+        <div class="agy-sw-workspace">
+          <div id="agy-sw-current" class="we-surface">
+            <div id="agy-sw-preview" class="agy-sw-drop">
+              <span class="we-meta">拖入图片</span>
+              <img id="agy-sw-image" alt="静态壁纸预览" hidden>
             </div>
-            <span id="agy-we-status" style="font-size: 12px; color: #a1a1aa; margin-left: 4px;">正在扫描壁纸目录...</span>
+            <div class="agy-sw-settings">
+              <p class="we-current-label">静态壁纸预览 <span id="agy-sw-state"></span></p>
+              <h2 id="agy-sw-title"></h2>
+              <p id="agy-sw-resolution" class="we-meta" hidden></p>
+              <div class="we-actions">
+                <button id="agy-sw-pick" class="we-button we-primary" type="button">选择图片</button>
+                <input id="agy-sw-file" type="file" accept="image/*" aria-label="选择静态壁纸文件" hidden>
+                <button id="agy-sw-toggle" class="we-button" type="button"></button>
+              </div>
+            </div>
+            <progress id="agy-sw-progress" aria-label="图片导入进度" max="100" value="0" hidden></progress>
+            <p id="agy-sw-status" class="we-message" role="status" hidden></p>
           </div>
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <label style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #a1a1aa;">
-              暗度
-              <input id="agy-we-dim-slider" type="range" min="15" max="92" value="${st.dimming}" style="width: 82px; cursor: pointer; accent-color: #ffffff; height: 5px;" />
-              <span id="agy-we-dim-val" style="min-width: 30px; text-align: right;">${st.dimming}%</span>
-            </label>
-            <label title="Antigravity 窗口失去焦点时自动暂停视频，降低 GPU 占用" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
-              <input id="agy-we-pause-blur" type="checkbox" ${st.livePauseBlur ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-              失焦节能暂停
-            </label>
-            <label title="开启视频壁纸自带的音频" style="display: flex; align-items: center; gap: 5px; font-size: 12px; color: #d4d4d8; cursor: pointer;">
-              <input id="agy-we-audio" type="checkbox" ${st.liveAudio ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-              开启原声
-            </label>
-            <select id="agy-we-sort" style="background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; padding: 5px 8px; color: #f4f4f5; font-size: 12px; cursor: pointer; outline: none;">
-              <option value="newest">排序：最新</option>
-              <option value="title">排序：名称 (A–Z)</option>
-            </select>
-            <input id="agy-we-search" type="text" placeholder="搜索壁纸..." style="background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 5px 11px; color: #f4f4f5; font-size: 12px; width: 175px; outline: none;" />
-            <button id="agy-we-refresh-btn" type="button" title="重新扫描壁纸目录以加载新壁纸" style="padding: 5px 10px; border-radius: 8px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">↻ 刷新</button>
-            <button id="agy-we-off-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: ${st.liveWp ? 'rgba(239, 68, 68, 0.16)' : 'rgba(255,255,255,0.08)'}; border: 1px solid ${st.liveWp ? 'rgba(239, 68, 68, 0.4)' : 'rgba(255,255,255,0.16)'}; color: ${st.liveWp ? '#fca5a5' : '#d4d4d8'}; font-size: 12px; cursor: pointer; white-space: nowrap;">
-              ${st.liveWp ? '停止动态壁纸' : '静态模式'}
-            </button>
+          <section id="agy-sw-library" class="we-surface" aria-labelledby="agy-sw-library-title">
+            <div class="we-pane-head">
+              <h2 id="agy-sw-library-title">壁纸图库</h2>
+              <div class="we-actions">
+                <button id="agy-sw-folder-refresh" class="we-button" type="button" hidden>刷新</button>
+                <button id="agy-sw-folder-pick" class="we-button" type="button">选择文件夹</button>
+              </div>
+            </div>
+            <p id="agy-sw-folder-status" class="we-message" role="status"></p>
+            <div id="agy-sw-filter" role="group" aria-label="图片来源">
+              <button class="we-button" type="button" data-sw-filter="all" aria-pressed="true">全部</button>
+              <button class="we-button" type="button" data-sw-filter="folder" aria-pressed="false">文件夹</button>
+              <button class="we-button" type="button" data-sw-filter="import" aria-pressed="false">已导入</button>
+              <button class="we-button" type="button" data-sw-filter="favorites" aria-pressed="false">收藏</button>
+              <button class="we-button" type="button" data-sw-filter="theme" aria-pressed="false">内置</button>
+            </div>
+            <div class="agy-sw-toolbar">
+              <input id="agy-sw-search" type="search" class="we-field" aria-label="搜索静态壁纸" placeholder="找图片">
+              <select id="agy-sw-sort" class="we-field" aria-label="静态壁纸排序">
+                <option value="default">默认顺序</option><option value="asc">名称升序</option><option value="desc">名称降序</option>
+              </select>
+            </div>
+            <div id="agy-sw-grid"></div>
+            <p id="agy-sw-empty" class="we-message" hidden></p>
+            <div id="agy-sw-pages" hidden>
+              <button id="agy-sw-page-prev" class="we-button" type="button">上一页</button>
+              <output id="agy-sw-page-number" class="we-meta" aria-live="polite"></output>
+              <button id="agy-sw-page-next" class="we-button" type="button">下一页</button>
+            </div>
+          </section>
+          <div id="agy-sw-controls">
+            <section class="we-surface" aria-labelledby="agy-sw-layout-title">
+              <div class="we-pane-head">
+                <h2 id="agy-sw-layout-title">画面布局</h2>
+                <button id="agy-sw-layout-reset" class="we-button" type="button">重置取景</button>
+              </div>
+              <div id="agy-sw-layout" class="agy-sw-layout-grid" role="group" aria-label="铺放方式">
+                ${Object.entries(STATIC_LAYOUTS).map(([value, [label,,description,shortLabel]]) => `
+                  <button type="button" data-sw-layout="${value}" aria-label="${label}" title="${description}" aria-pressed="false">
+                    <span class="agy-sw-layout-art" aria-hidden="true"></span><span>${shortLabel || label}</span>
+                  </button>`).join('')}
+              </div>
+              <div id="agy-sw-placement" class="agy-sw-placement">
+                <span class="we-lbl">取景位置</span>
+                <div class="agy-sw-point-grid" role="group" aria-label="取景位置">
+                  ${STATIC_POSITIONS.map(([position, label]) => `<button type="button" data-sw-position="${position}" title="${label}" aria-label="${label}" aria-pressed="false">•</button>`).join('')}
+                </div>
+              </div>
+              <label class="we-row" id="agy-sw-zoom">
+                <span class="we-lbl">取景缩放</span>
+                <span class="we-rng-wrap">
+                  <input id="agy-sw-scale" type="range" aria-label="取景缩放" min="100" max="200" step="5">
+                  <output id="agy-sw-scale-value" class="we-num"></output>
+                </span>
+              </label>
+              <label class="we-row">
+                <span class="we-lbl">背景暗度</span>
+                <span class="we-rng-wrap">
+                  <input id="agy-dim-slider" aria-label="背景暗度" type="range" min="15" max="92" value="${st.dimming}">
+                  <span id="agy-dim-val" class="we-num">${st.dimming}%</span>
+                </span>
+              </label>
+              <p id="agy-sw-layout-status" class="we-message" role="status" hidden></p>
+            </section>
+            <section id="agy-sw-rotation" class="we-surface" aria-labelledby="agy-sw-rotation-title">
+              <h2 id="agy-sw-rotation-title">壁纸轮换</h2>
+              <label class="we-row">
+                <span class="we-lbl">图片来源</span>
+                <select id="agy-sw-playlist" class="we-field" aria-label="轮换来源"><option value="folder">当前文件夹</option><option value="favorites">收藏夹</option></select>
+              </label>
+              <div class="we-actions">
+                <button id="agy-sw-prev" class="we-button" type="button">上一张</button>
+                <button id="agy-sw-next" class="we-button" type="button">下一张</button>
+                <button id="agy-sw-random" class="we-button" type="button">随机一张</button>
+              </div>
+              <label class="we-row">
+                <span class="we-lbl">定时轮换</span>
+                <select id="agy-sw-interval" class="we-field" aria-label="定时轮换">
+                  ${ROTATION_INTERVALS.map(interval=>`<option value="${interval}">${interval ? interval+' 分钟' : '关闭'}</option>`).join('')}
+                </select>
+              </label>
+              <label class="we-row">
+                <span class="we-lbl">轮换顺序</span>
+                <select id="agy-sw-order" class="we-field" aria-label="轮换顺序">
+                  <option value="random">随机</option><option value="sequence">顺序</option>
+                </select>
+              </label>
+              <p id="agy-sw-rotation-state" class="we-message" role="status"></p>
+              <button id="agy-sw-rotation-action" class="we-button" type="button"></button>
+            </section>
           </div>
         </div>
-        <div style="flex: 1; display: flex; gap: 14px; min-height: 0; overflow: hidden;">
-          <div id="agy-we-grid" style="flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); grid-auto-rows: max-content; gap: 11px; overflow-y: auto; padding-right: 6px;"></div>
-          <aside id="agy-we-inspector" style="width: clamp(220px, 34%, 310px); flex-shrink: 0; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); background: #1c1d21; padding: 12px 14px 16px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; color: #e4e6eb; box-sizing: border-box;"></aside>
+      </section>
+
+      <div id="agy-view-we" class="agy-wallpaper-view" style="display: none;">
+        <section id="agy-we-current" class="we-surface" aria-labelledby="agy-we-now-title">
+          <div id="agy-we-current-cover" class="agy-we-card-thumb" hidden>
+            <span class="we-thumb-symbol" aria-hidden="true">▷</span>
+            <img alt="" hidden>
+          </div>
+          <div class="we-current-info">
+            <p class="we-current-label">当前壁纸 <span id="agy-we-now-state"></span></p>
+            <h2 id="agy-we-now-title">静态壁纸</h2>
+            <p id="agy-we-now-meta" class="we-meta" hidden></p>
+          </div>
+          <div class="we-actions">
+            <button id="agy-we-off-btn" class="we-button" type="button" hidden>切回静态</button>
+            <button id="agy-we-import-btn" class="we-button we-primary" type="button">导入视频</button>
+            <input id="agy-we-file" aria-label="选择本地视频" type="file" accept="video/mp4,video/webm,.mp4,.webm" hidden>
+          </div>
+        </section>
+        <p id="agy-we-media-error" role="status" hidden></p>
+        <progress id="agy-we-import-progress" aria-label="视频导入进度" max="100" value="0" hidden></progress>
+        <p id="agy-we-import-status" class="we-message" role="status" hidden></p>
+        <p id="agy-we-delete-status" class="we-message" role="status" hidden></p>
+        <dialog id="agy-we-delete-confirm" aria-labelledby="agy-we-delete-title" aria-describedby="agy-we-delete-copy">
+          <form method="dialog">
+            <h2 id="agy-we-delete-title">删除本地视频</h2>
+            <p id="agy-we-delete-name" style="overflow-wrap:anywhere;"></p>
+            <p id="agy-we-delete-copy" class="we-message"></p>
+            <div class="we-actions">
+              <button class="we-button" value="cancel" autofocus>取消</button>
+              <button class="we-button we-danger" value="delete">删除副本</button>
+            </div>
+          </form>
+        </dialog>
+
+        <div id="agy-we-browser">
+          <section class="we-surface we-pane" aria-labelledby="agy-we-playback-title">
+            <div class="we-pane-head">
+              <h2 id="agy-we-playback-title">播放与画面</h2>
+              <div id="agy-we-performance"></div>
+            </div>
+            <label class="we-row">
+              <span class="we-lbl">背景暗度</span>
+              <span class="we-rng-wrap">
+                <input id="agy-we-dim-slider" aria-label="背景暗度" type="range" min="15" max="92" value="${st.dimming}">
+                <span id="agy-we-dim-val" class="we-num">${st.dimming}%</span>
+              </span>
+            </label>
+            <div class="we-toggles">
+              <label class="we-row" title="窗口失去焦点时暂停视频，降低显卡占用">
+                <input id="agy-we-pause-blur" class="we-chk" type="checkbox" ${st.livePauseBlur ? 'checked' : ''}>
+                <span class="we-lbl">失焦暂停</span>
+              </label>
+              <label class="we-row">
+                <input id="agy-we-audio" class="we-chk" type="checkbox" ${st.liveAudio ? 'checked' : ''}>
+                <span class="we-lbl">播放原声</span>
+              </label>
+            </div>
+            <div id="agy-we-inspector" hidden></div>
+          </section>
+
+          <section class="we-surface we-pane" aria-labelledby="agy-we-library-title">
+            <div class="we-pane-head">
+              <h2 id="agy-we-library-title">壁纸库</h2>
+              <button id="agy-we-refresh-btn" class="we-button" type="button" title="重新读取本地视频和创意工坊">刷新</button>
+            </div>
+            <div id="agy-we-query" class="we-search-tools">
+              <input id="agy-we-search" class="we-field" type="search" aria-label="搜索壁纸" placeholder="搜索壁纸">
+              <select id="agy-we-sort" class="we-field" aria-label="壁纸排序">
+                <option value="default">默认排序</option>
+                <option value="title">按名称</option>
+              </select>
+            </div>
+            <div id="agy-we-cat-bar" role="group" aria-label="壁纸分类" hidden>
+              <button type="button" class="agy-we-cat-pill we-button" data-cat="all" aria-pressed="true">全部</button>
+              <button type="button" class="agy-we-cat-pill we-button" data-cat="local" aria-pressed="false">本地</button>
+              <button type="button" class="agy-we-cat-pill we-button" data-cat="video" aria-pressed="false">视频</button>
+              <button type="button" class="agy-we-cat-pill we-button" data-cat="scene" aria-pressed="false">场景</button>
+              <button type="button" class="agy-we-cat-pill we-button" data-cat="web" aria-pressed="false">网页</button>
+            </div>
+            <p id="agy-we-status" class="we-message" role="status" hidden></p>
+            <div id="agy-we-grid"></div>
+            <details id="agy-we-local-library" class="we-advanced" hidden>
+              <summary>最近与收藏</summary>
+              <div id="agy-we-local-tools"></div>
+              <p id="agy-we-local-status" class="we-message" role="status" hidden></p>
+            </details>
+          </section>
         </div>
       </div>
 
-      <div id="agy-theme-scroll-container" style="display: none; padding: 24px 32px 48px 32px; max-width: 1100px; margin: 0 auto; overflow-y: auto; height: 100%; box-sizing: border-box; color: #f4f4f5;">
-        <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 16px 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 12px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-            <div>
-              <div style="font-size: 14.5px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">壁纸、预烘焙毛玻璃与配置</div>
-              <div style="font-size: 12.5px; color: #a1a1aa;">调节背景清晰度、流畅预烘焙毛玻璃模糊度，或导出/导入 JSON 配置。</div>
-            </div>
-            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #d4d4d8; cursor: pointer;">
-                <input id="agy-wp-toggle" type="checkbox" ${st.wpEnabled ? 'checked' : ''} style="accent-color: ${mainTheme.primary}; cursor: pointer;" />
-                显示背景
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #a1a1aa;">
-                暗度
-                <input id="agy-dim-slider" type="range" min="15" max="92" value="${st.dimming}" style="width: 96px; cursor: pointer; accent-color: #ffffff; height: 5px;" />
-                <span id="agy-dim-val" style="min-width: 32px; text-align: right;">${st.dimming}%</span>
-              </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #a1a1aa;">
-                模糊度
-                <input id="agy-blur-slider" type="range" min="0" max="16" value="${st.glassBlur}" style="width: 78px; cursor: pointer; accent-color: ${mainTheme.primary}; height: 5px;" />
-                <span id="agy-blur-val" style="min-width: 30px; text-align: right;">${st.glassBlur}px</span>
-              </label>
-              <label style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                自定义静态图
-                <input id="agy-wp-upload" type="file" accept="image/*" style="display: none;" />
-              </label>
-              <button id="agy-export-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                导出 JSON
-              </button>
-              <button id="agy-import-toggle" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                导入 JSON
-              </button>
-              <button id="agy-reset-btn" type="button" style="padding: 5px 10px; border-radius: 8px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 12px; cursor: pointer; white-space: nowrap;">
-                重置默认
-              </button>
-            </div>
+      <div id="agy-view-typo" style="display: none; padding: 20px 26px 36px 26px; max-width: 820px; margin: 0 auto; overflow-y: auto; height: 100%; box-sizing: border-box; color: #f4f4f5;">
+        <div id="agy-typo-host" style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.78)'}; border-radius: 12px; padding: 18px 20px;"></div>
+      </div>
+
+      <div id="agy-theme-scroll-container" style="display: none; min-height: 100%; box-sizing: border-box;">
+        <section class="agy-studio-section" aria-labelledby="agy-studio-theme-title">
+          <h2 id="agy-studio-theme-title">界面主题</h2>
+          <div class="agy-studio-grid">
+            ${THEME_KEYS.map(name => {
+              const th = THEMES[name];
+              return `
+                <button type="button" class="agy-preset-card" data-name="${escapeHtml(name)}" aria-pressed="${name === st.themeName}" style="display:grid;gap:8px;padding:9px;">
+                  <span aria-hidden="true" style="display:grid;grid-template-columns:1.2fr 1fr 1fr;height:34px;overflow:hidden;border-radius:4px;">
+                    <span style="background:${th.sidebarBg || th.bg || '#1c2837'}"></span>
+                    <span style="background:${th.primary || '#ecc28e'}"></span>
+                    <span style="background:${th.secondary || th.primary || '#7f93aa'}"></span>
+                  </span>
+                  <span style="display:flex;gap:8px;justify-content:space-between;align-items:center;">
+                    <span>${escapeHtml(name)}</span>
+                    <span class="agy-card-check-slot" aria-hidden="true">${name === st.themeName ? CHECK_SVG : ''}</span>
+                  </span>
+                </button>`;
+            }).join('')}
           </div>
-          <div id="agy-import-box" style="display: none; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08);">
-            <textarea id="agy-import-text" rows="3" placeholder='在此粘贴导出的主题 JSON 配置（例如 {"themeName":"WLOP Cosmic","dimming":45,...}）' style="width: 100%; box-sizing: border-box; background: rgba(0,0,0,0.35); color: #f4f4f5; border: 1px solid ${mainTheme.borderColor}; border-radius: 8px; padding: 8px 10px; font-family: monospace; font-size: 12px; resize: vertical;"></textarea>
-            <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px;">
-              <span id="agy-import-msg" style="font-size: 12px; color: #fca5a5;"></span>
-              <button id="agy-import-apply" type="button" style="padding: 5px 12px; border-radius: 7px; background: ${mainTheme.primary}; color: #090d16; font-weight: 600; font-size: 12px; border: none; cursor: pointer;">应用配置</button>
-            </div>
+        </section>
+
+        <div id="agy-studio-workshop-host"></div>
+
+        <section class="agy-studio-section" aria-labelledby="agy-studio-chat-title">
+          <h2 id="agy-studio-chat-title">对话样式</h2>
+          <div class="agy-studio-group">
+            <h3>用户气泡</h3>
+          <div class="agy-studio-grid">
+            ${THEME_KEYS.map(name => {
+              const th = THEMES[name];
+              const isSelected = name === st.bubbleName;
+              const stickerTop = th.isOrnament ? Math.round((th.stickerTop || 0) * 0.85) : Math.round((th.stickerTop || 0) * 0.74);
+              const stickerW = Math.round((th.stickerW || 0) * 0.78);
+              const stickerH = th.isOrnament ? Math.round((th.stickerH || 0) * 0.8) : Math.round((th.stickerH || 0) * 0.78);
+              return `
+                <button type="button" class="agy-bubble-card" data-name="${escapeHtml(name)}" aria-pressed="${isSelected}" style="padding: 14px 12px; display:flex; flex-direction:column; gap: 8px;">
+                  <div style="display: flex; justify-content: center; align-items: center; width: 100%; margin-top: 6px; margin-bottom: 10px;">
+                    <div style="position: relative; width: min(100%, 192px); height: 46px; padding: 1.2px; border-radius: ${th.isScroll ? '6px' : '12px'}; background: ${th.frameBg}; box-shadow: 0 4px 14px rgba(0,0,0,0.45), 0 0 10px ${th.glow};">
+                      <div style="position: relative; width: 100%; height: 100%; background: ${th.bg}; border: ${th.innerBorder || '1px solid ' + th.borderColor}; border-radius: ${th.isScroll ? '4px' : '11px'}; display: flex; align-items: center; padding: 0 16px;">
+                        ${th.sticker ? `<div style="position: absolute; top: ${stickerTop}px; right: 8px; width: ${stickerW}px; height: ${stickerH}px; background-image: url('${th.sticker}'); background-size: contain; background-position: ${th.isOrnament ? 'center' : 'bottom center'}; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
+                        <span style="font-size: 13.5px; font-weight: 500; color: ${th.textColor};">你好 ✨</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-size: 13.5px; font-weight: 500; color: #e4e4e7;">${name}</span>
+                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
+          <div class="agy-studio-group">
+            <h3>输入框</h3>
+          <div class="agy-studio-grid">
+            ${Object.entries(INPUT_STYLES).map(([key, item]) => {
+              const isSelected = key === st.inputStyle;
+              const activeBubbleTh = THEMES[st.bubbleName] || mainTheme;
+              const previewStickerStyle = activeBubbleTh.isOrnament
+                ? 'top: -12px; right: 10px; width: 72px; height: 22px; background-position: center;'
+                : 'top: -22px; right: 10px; width: 32px; height: 28px; background-position: bottom center;';
+              const previewInnerBg = key === 'glass'
+                ? (activeBubbleTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
+                : (activeBubbleTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
+              return `
+                <button type="button" class="agy-input-card" data-style="${key}" aria-pressed="${isSelected}" style="padding: 12px; display:grid; gap: 10px;">
+                  <div class="agy-input-preview-outer" style="position: relative; margin-top: 8px; padding: 1.5px; border-radius: 10px; background: ${key === 'double_gold' ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : activeBubbleTh.frameBg};">
+                    <div class="agy-input-preview-sticker" style="position: absolute; ${previewStickerStyle} background-image: url('${activeBubbleTh.sticker || ''}'); background-size: contain; background-repeat: no-repeat; display: ${key !== 'minimal' && activeBubbleTh.sticker ? 'block' : 'none'}; pointer-events: none;"></div>
+                    <div class="agy-input-preview-inner" style="background: ${previewInnerBg}; border-radius: 9px; padding: 8px 12px; font-size: 12px; color: #a1a1aa; display: flex; justify-content: space-between; align-items: center;">
+                      <span>输入任何问题，@ 引用上下文...</span>
+                      <span class="agy-input-preview-turbo" style="color: ${activeBubbleTh.primary}; font-size: 11px;">发送 →</span>
+                    </div>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <div>
+                      <div style="font-size: 13.5px; font-weight: 500; color: #e4e4e7;">${item.label}</div>
+                      <div style="font-size: 11.5px; color: #a1a1aa;">${item.desc}</div>
+                    </div>
+                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+        </section>
 
-        <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 14px 20px; margin-bottom: 24px; display: flex; flex-direction: column; gap: 10px;">
+        <details class="agy-studio-section">
+          <summary class="agy-studio-heading">头像与毛玻璃</summary>
+          <div class="agy-studio-group" style="display:grid;gap:10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
             <div>
-              <div style="font-size: 14px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">聊天头像（用户与 AI 助手）</div>
-              <div style="font-size: 12px; color: #a1a1aa;">显示在聊天消息旁的头像（自动压缩为 WebP）。</div>
+              <div style="font-size: 14px; font-weight: 600; color: #f4f4f5; margin-bottom: 2px;">聊天头像</div>
             </div>
             <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div id="agy-user-av-preview" style="width: 30px; height: 30px; border-radius: ${st.avatarRadius}%; border: 1.5px solid ${mainTheme.primary}; background: rgba(255,255,255,0.06) ${effUserAv ? `url('${effUserAv}') center/cover no-repeat` : ''}; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #a1a1aa;">${effUserAv ? '' : 'U'}</div>
                 <label style="padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
                   用户头像
-                  <input id="agy-user-av-upload" type="file" accept="image/*" style="display: none;" />
+                  <input id="agy-user-av-upload" type="file" accept="image/*" hidden />
                 </label>
                 <button id="agy-user-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">关闭</button>
               </div>
@@ -2116,7 +2913,7 @@
                 <div id="agy-agent-av-preview" style="width: 30px; height: 30px; border-radius: ${st.avatarRadius}%; border: 1.5px solid ${mainTheme.secondary || mainTheme.primary}; background: rgba(255,255,255,0.06) ${effAgentAv ? `url('${effAgentAv}') center/cover no-repeat` : ''}; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #a1a1aa;">${effAgentAv ? '' : 'AI'}</div>
                 <label style="padding: 4px 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid ${mainTheme.borderColor}; color: #f4f4f5; font-size: 12px; cursor: pointer; white-space: nowrap;">
                   AI 头像
-                  <input id="agy-agent-av-upload" type="file" accept="image/*" style="display: none;" />
+                  <input id="agy-agent-av-upload" type="file" accept="image/*" hidden />
                 </label>
                 <button id="agy-agent-av-clear" type="button" style="padding: 4px 8px; border-radius: 7px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.14); color: #a1a1aa; font-size: 11.5px; cursor: pointer;">关闭</button>
               </div>
@@ -2135,100 +2932,28 @@
             </label>
           </div>
         </div>
+          <label class="agy-studio-group" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            毛玻璃模糊
+            <input id="agy-blur-slider" type="range" min="0" max="16" value="${st.glassBlur}" style="width:110px;accent-color:#ecc28e;">
+            <span id="agy-blur-val">${st.glassBlur}px</span>
+          </label>
+        </details>
 
-        <div style="margin-bottom: 28px;">
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">用户聊天气泡</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">可独立于当前壁纸，自由混搭气泡边框与装饰挂件。</div>
-          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
-            ${THEME_KEYS.map(name => {
-              const th = THEMES[name];
-              const isSelected = name === st.bubbleName;
-              const stickerTop = th.isOrnament ? Math.round((th.stickerTop || 0) * 0.85) : Math.round((th.stickerTop || 0) * 0.74);
-              const stickerW = Math.round((th.stickerW || 0) * 0.78);
-              const stickerH = th.isOrnament ? Math.round((th.stickerH || 0) * 0.8) : Math.round((th.stickerH || 0) * 0.78);
-              return `
-                <div class="agy-bubble-card" data-name="${name}" style="position: relative; border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: ${isSelected ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)'}; padding: 24px 18px 14px 18px; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; min-height: 112px; transition: border-color 0.15s ease, background-color 0.15s ease;">
-                  <div style="display: flex; justify-content: center; align-items: center; width: 100%; margin-top: 6px; margin-bottom: 10px;">
-                    <div style="position: relative; width: 192px; height: 46px; padding: 1.2px; border-radius: ${th.isScroll ? '6px' : '12px'}; background: ${th.frameBg}; box-shadow: 0 4px 14px rgba(0,0,0,0.45), 0 0 10px ${th.glow};">
-                      <div style="position: relative; width: 100%; height: 100%; background: ${th.bg}; border: ${th.innerBorder || '1px solid ' + th.borderColor}; border-radius: ${th.isScroll ? '4px' : '11px'}; display: flex; align-items: center; padding: 0 16px;">
-                        ${th.sticker ? `<div style="position: absolute; top: ${stickerTop}px; right: 8px; width: ${stickerW}px; height: ${stickerH}px; background-image: url('${th.sticker}'); background-size: contain; background-position: ${th.isOrnament ? 'center' : 'bottom center'}; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
-                        <span style="font-size: 13.5px; font-weight: 500; color: ${th.textColor};">你好 ✨</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-size: 13.5px; font-weight: 500; color: #e4e4e7;">${name}</span>
-                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+        <details class="agy-studio-section">
+          <summary class="agy-studio-heading">完整备份与恢复</summary>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="agy-export-btn" class="agy-studio-action" type="button">复制完整配置</button>
+            <button id="agy-import-toggle" class="agy-studio-action" type="button">粘贴完整配置</button>
+            <button id="agy-reset-btn" class="agy-studio-action" type="button" title="还原界面主题、聊天装饰和毛玻璃的默认设置">还原界面外观</button>
           </div>
-        </div>
-
-        <div style="margin-bottom: 28px;">
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">输入框风格</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">自定义聊天输入框外观，不影响快捷键或附件功能。</div>
-          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
-            ${Object.entries(INPUT_STYLES).map(([key, item]) => {
-              const isSelected = key === st.inputStyle;
-              const activeBubbleTh = THEMES[st.bubbleName] || mainTheme;
-              const previewStickerStyle = activeBubbleTh.isOrnament
-                ? 'top: -12px; right: 10px; width: 72px; height: 22px; background-position: center;'
-                : 'top: -22px; right: 10px; width: 32px; height: 28px; background-position: bottom center;';
-              const previewInnerBg = key === 'glass'
-                ? (activeBubbleTh.inputGlassBg || 'rgba(20, 15, 13, 0.45)')
-                : (activeBubbleTh.inputCardBg || 'rgba(26, 18, 15, 0.92)');
-              return `
-                <div class="agy-input-card" data-style="${key}" style="border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: ${isSelected ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)'}; padding: 16px 18px; cursor: pointer; display: flex; flex-direction: column; gap: 12px; transition: border-color 0.15s ease, background-color 0.15s ease;">
-                  <div class="agy-input-preview-outer" style="position: relative; margin-top: 8px; padding: 1.5px; border-radius: 10px; background: ${key === 'double_gold' ? 'linear-gradient(135deg, #f59e0b, #fbbf24)' : activeBubbleTh.frameBg};">
-                    <div class="agy-input-preview-sticker" style="position: absolute; ${previewStickerStyle} background-image: url('${activeBubbleTh.sticker || ''}'); background-size: contain; background-repeat: no-repeat; display: ${key !== 'minimal' && activeBubbleTh.sticker ? 'block' : 'none'}; pointer-events: none;"></div>
-                    <div class="agy-input-preview-inner" style="background: ${previewInnerBg}; border-radius: 9px; padding: 8px 12px; font-size: 12px; color: #a1a1aa; display: flex; justify-content: space-between; align-items: center;">
-                      <span>输入任何问题，@ 引用上下文...</span>
-                      <span class="agy-input-preview-turbo" style="color: ${activeBubbleTh.primary}; font-size: 11px;">发送 →</span>
-                    </div>
-                  </div>
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <div>
-                      <div style="font-size: 13.5px; font-weight: 500; color: #e4e4e7;">${item.label}</div>
-                      <div style="font-size: 11.5px; color: #a1a1aa;">${item.desc}</div>
-                    </div>
-                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+          <div id="agy-import-box" style="display:none;flex-direction:column;gap:8px;margin-top:8px;">
+            <textarea id="agy-import-text" rows="4" aria-label="完整配置 JSON" placeholder="粘贴完整配置 JSON" style="width:100%;box-sizing:border-box;resize:vertical;"></textarea>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <button id="agy-import-apply" class="agy-studio-action" type="button">应用完整配置</button>
+              <span id="agy-import-msg" role="status" style="font-size:12px;color:#f0b5b2;"></span>
+            </div>
           </div>
-        </div>
-
-        <div>
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">主题预设（${THEME_KEYS.length} 套）</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">包含完整背景图、配色方案、L 型毛玻璃与配套挂件。</div>
-          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
-            ${THEME_KEYS.map(name => {
-              const th = THEMES[name];
-              const isSelected = name === st.themeName;
-              const thumbBg = th.wallpaper
-                ? `linear-gradient(180deg, rgba(0,0,0,0.15), rgba(14,12,12,0.85)), url('${th.wallpaper}')`
-                : (th.pureBg || th.bg);
-              const thumbOrnamentStyle = th.isOrnament
-                ? 'right: 10px; bottom: 8px; width: 76px; height: 24px; background-position: center;'
-                : 'right: 12px; bottom: 4px; width: 42px; height: 38px; background-position: bottom center;';
-              return `
-                <div class="agy-preset-card" data-name="${name}" style="border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: rgba(14, 12, 12, 0.82); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; transition: border-color 0.15s ease;">
-                  <div style="height: 68px; width: 100%; background-image: ${thumbBg}; background-size: cover; background-position: ${th.bgPosition || 'center'}; position: relative; display: flex; align-items: flex-end; padding: 8px 14px;">
-                    ${th.sticker ? `<div style="position: absolute; ${thumbOrnamentStyle} background-image: url('${th.sticker}'); background-size: contain; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
-                    <span style="font-size: 13.5px; font-weight: 600; color: #fff;">${name}</span>
-                  </div>
-                  <div style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-size: 12px; color: #a1a1aa;">${th.concept || ''}</span>
-                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        </div>
+        </details>
       </div>
     `;
 
@@ -2275,61 +3000,509 @@
       });
     }
 
-    const viewWe = container.querySelector('#agy-view-we');
-    const viewStudio = container.querySelector('#agy-theme-scroll-container');
-    const tabWeBtn = document.getElementById('agy-tab-we-btn');
-    const tabStudioBtn = document.getElementById('agy-tab-studio-btn');
+    const viewStatic = container.querySelector('#agy-view-static');
+    const tabs = [
+      ['static', viewStatic, 'flex'],
+      ['we', container.querySelector('#agy-view-we'), 'flex'],
+      ['studio', container.querySelector('#agy-theme-scroll-container'), 'block'],
+      ['typo', container.querySelector('#agy-view-typo'), 'block']
+    ].map(([name, view, display]) => ({ name, view, display, button: document.getElementById(`agy-tab-${name}-btn`) }));
 
     function switchModalTab(tab) {
-      const isWe = tab === 'we';
-      if (viewWe) viewWe.style.display = isWe ? 'flex' : 'none';
-      if (viewStudio) viewStudio.style.display = isWe ? 'none' : 'block';
-      if (tabWeBtn) {
-        tabWeBtn.style.background = isWe ? 'rgba(224, 142, 85, 0.24)' : 'transparent';
-        tabWeBtn.style.color = isWe ? '#ffffff' : '#a1a1aa';
-        tabWeBtn.style.fontWeight = isWe ? '600' : '500';
+      commitSliders();
+      for (const { name, view, display, button } of tabs) {
+        view.style.display = name === tab ? display : 'none';
+        button.setAttribute('aria-pressed', String(name === tab));
       }
-      if (tabStudioBtn) {
-        tabStudioBtn.style.background = !isWe ? 'rgba(224, 142, 85, 0.24)' : 'transparent';
-        tabStudioBtn.style.color = !isWe ? '#ffffff' : '#a1a1aa';
-        tabStudioBtn.style.fontWeight = !isWe ? '600' : '500';
+      container.scrollTop = 0;
+      if (tab === 'static') {
+        renderStaticWallpaper();
+        if (!folderRequested) void loadStaticFolder();
+        if (!importsRequested) void loadStaticImports();
+      }
+      if (tab === 'typo') workshopPanel?.loadSystemFonts();
+      if (tab === 'we') {
+        renderWeOverview();
+        renderWeInspector();
+        if (!weListRequested) loadWeList();
       }
     }
-    if (tabWeBtn) tabWeBtn.onclick = () => switchModalTab('we');
-    if (tabStudioBtn) tabStudioBtn.onclick = () => switchModalTab('studio');
-    switchModalTab('we');
+    for (const { name, button } of tabs) button.onclick = () => switchModalTab(name);
+
+    const staticImage = container.querySelector('#agy-sw-image');
+    const staticPreview = container.querySelector('#agy-sw-preview');
+    const staticTitle = container.querySelector('#agy-sw-title');
+    const staticState = container.querySelector('#agy-sw-state');
+    const staticResolution = container.querySelector('#agy-sw-resolution');
+    const staticToggle = container.querySelector('#agy-sw-toggle');
+    const staticFile = container.querySelector('#agy-sw-file');
+    const layoutButtons = container.querySelectorAll('[data-sw-layout]');
+    const positionButtons = container.querySelectorAll('[data-sw-position]');
+    const zoomRow = container.querySelector('#agy-sw-zoom');
+    const zoomInput = container.querySelector('#agy-sw-scale');
+    const zoomValue = container.querySelector('#agy-sw-scale-value');
+    const layoutReset = container.querySelector('#agy-sw-layout-reset');
+    const layoutStatus = container.querySelector('#agy-sw-layout-status');
+    const placement = container.querySelector('#agy-sw-placement');
+    const folderPick = container.querySelector('#agy-sw-folder-pick');
+    const folderRefresh = container.querySelector('#agy-sw-folder-refresh');
+    const folderStatus = container.querySelector('#agy-sw-folder-status');
+    const staticGrid = container.querySelector('#agy-sw-grid');
+    const staticEmpty = container.querySelector('#agy-sw-empty');
+    const staticFilters = container.querySelectorAll('[data-sw-filter]');
+    const staticSearch = container.querySelector('#agy-sw-search');
+    const staticSort = container.querySelector('#agy-sw-sort');
+    const staticPages = container.querySelector('#agy-sw-pages');
+    const pageNumber = container.querySelector('#agy-sw-page-number');
+    const previousPage = container.querySelector('#agy-sw-page-prev');
+    const nextPage = container.querySelector('#agy-sw-page-next');
+    const rotationPlaylist = container.querySelector('#agy-sw-playlist');
+    const rotationInterval = container.querySelector('#agy-sw-interval');
+    const rotationOrder = container.querySelector('#agy-sw-order');
+    const rotationStatus = container.querySelector('#agy-sw-rotation-state');
+    const rotationAction = container.querySelector('#agy-sw-rotation-action');
+    const rotationButtons = [
+      [container.querySelector('#agy-sw-prev'), -1],
+      [container.querySelector('#agy-sw-next'), 1],
+      [container.querySelector('#agy-sw-random'), 'random']
+    ];
+    const themeImages = staticThemeItems();
+    const imageCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+    let folderRequested = false;
+    let importsRequested = false;
+    let folderBusy = false;
+    let folderPicking = false;
+    let folderLoad = 0;
+    let folderResult;
+    let folderImages = [];
+    let importedImages = [];
+    let importError = false;
+    let folderMessage = '';
+    let staticFilter = 'all';
+    let staticPage = 0;
+    let staticSelection = 0;
+    let loadingImageId = '';
+    let failedImageId = '';
+    let rotationMessage = '';
+    let renderedGallery = '';
+    let visibleImages = [];
+
+    function playlistItems(st) {
+      if (st.staticPlaylist === 'folder') return folderImages;
+      const images = new Map([...folderImages, ...importedImages, ...themeImages].map(image => [image.id, image]));
+      return st.staticFavorites.map(id => images.get(id)).filter(Boolean);
+    }
+
+    function renderRotation(st) {
+      const items = playlistItems(st);
+      const id = staticEntryId(st);
+      const isStatic = st.wpEnabled && !st.liveWp && !nativePreview;
+      const isInPlaylist = isStatic && items.some(image => image.id === id);
+      const ready = items.length >= 2;
+      const running = ready && isInPlaylist && st.staticInterval > 0;
+      rotationPlaylist.value = st.staticPlaylist;
+      rotationInterval.value = String(st.staticInterval);
+      rotationOrder.value = st.staticOrder;
+      for (const [button] of rotationButtons) button.disabled = !items.length || (isInPlaylist && items.length < 2);
+      rotationAction.disabled = st.staticPlaylist === 'folder' && folderPicking;
+      rotationAction.classList.toggle('we-primary', ready && !running);
+      if (!ready) {
+        const favorites = st.staticPlaylist === 'favorites';
+        rotationStatus.textContent = favorites ? '收藏至少两张图片即可轮换。' :
+          folderResult?.name ? '当前文件夹需要至少两张可用图片。' : '选择图片文件夹，或将两张图片加星后把来源改为收藏夹。';
+        rotationAction.textContent = favorites ? '去收藏图片' : '选择轮换文件夹';
+      } else {
+        rotationStatus.textContent = running ? '正在轮换 · 每 ' + st.staticInterval + ' 分钟切换一张' :
+          '已就绪 · ' + items.length + ' 张可轮换图片';
+        rotationAction.textContent = running ? '停止轮换' : st.staticInterval ? '开始轮换' : '开始轮换（每 5 分钟）';
+      }
+      if (rotationMessage) rotationStatus.textContent = rotationMessage;
+    }
+
+    function renderStaticGallery(st) {
+      const favorites = new Set(st.staticFavorites);
+      let images = [...folderImages, ...importedImages, ...themeImages];
+      if (staticFilter === 'folder') images = folderImages;
+      if (staticFilter === 'import') images = importedImages;
+      if (staticFilter === 'theme') images = themeImages;
+      if (staticFilter === 'favorites') images = images.filter(image => favorites.has(image.id));
+      const query = staticSearch.value.trim().toLocaleLowerCase();
+      if (query) images = images.filter(image => image.title.toLocaleLowerCase().includes(query));
+      const order = staticSort.value;
+      if (order !== 'default') images = [...images].sort((a,b) =>
+        (order === 'desc' ? -1 : 1) * imageCollator.compare(a.title, b.title));
+      const pages = Math.max(1, Math.ceil(images.length / STATIC_PAGE_SIZE));
+      staticPage = Math.min(staticPage, pages - 1);
+      visibleImages = images.slice(staticPage * STATIC_PAGE_SIZE, (staticPage + 1) * STATIC_PAGE_SIZE);
+      for (const filter of staticFilters) filter.setAttribute('aria-pressed', String(filter.dataset.swFilter === staticFilter));
+      staticPages.hidden = pages === 1;
+      previousPage.disabled = staticPage === 0;
+      nextPage.disabled = staticPage === pages - 1;
+      pageNumber.value = [staticPage + 1, pages].join(' / ') + ' · ' + images.length + ' 张';
+      staticEmpty.hidden = visibleImages.length !== 0;
+      if (!staticEmpty.hidden) {
+        staticEmpty.textContent = query ? '没有找到匹配的图片。' : {
+          favorites: '点图片右上角的星标，就能在这里找到它。',
+          folder: '从本机选择一个图片文件夹。',
+          import: importError ? '暂时无法读取已导入的图片，可以刷新重试。' : '用「选择图片」或拖入图片添加壁纸。',
+          theme: '此版本没有内置静态壁纸。'
+        }[staticFilter] || '添加一张图片就可以开始。';
+      }
+      const signature = JSON.stringify(visibleImages);
+      if (signature !== renderedGallery) {
+        renderedGallery = signature;
+        staticGrid.innerHTML = visibleImages.map(image => {
+          const title = escapeHtml(image.title);
+          const id = escapeHtml(image.id);
+          const src = staticItemUrl(image);
+          return `<article class="we-card-shell">
+            <button type="button" class="agy-sw-card" data-sw-image="${id}" aria-label="${title}" aria-pressed="false" title="${title}">
+              <span class="agy-we-card-thumb">
+                ${src ? `<img src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async" draggable="false">` : ''}
+                <span class="agy-we-check-slot" aria-hidden="true"></span>
+              </span>
+              <span class="we-card-title">${title}</span>
+            </button>
+            <button type="button" class="agy-sw-favorite" data-sw-favorite="${id}" data-sw-title="${title}"></button>
+          </article>`;
+        }).join('');
+      }
+      const currentId = staticEntryId(st);
+      const inUse = st.wpEnabled && !st.liveWp && !nativePreview;
+      for (const button of staticGrid.querySelectorAll('[data-sw-image]')) {
+        const active = button.dataset.swImage === currentId;
+        const pending = button.dataset.swImage === loadingImageId;
+        const failed = button.dataset.swImage === failedImageId;
+        button.setAttribute('aria-pressed', String(active));
+        button.setAttribute('aria-busy', String(pending));
+        button.querySelector('.agy-we-check-slot').textContent =
+          pending ? '读取中' : failed ? '读取失败' : active ? (inUse ? '使用中' : '已选') : '';
+      }
+      for (const star of staticGrid.querySelectorAll('[data-sw-favorite]')) {
+        const favorited = favorites.has(star.dataset.swFavorite);
+        const title = star.dataset.swTitle;
+        star.setAttribute('aria-pressed', String(favorited));
+        star.setAttribute('aria-label', (favorited ? '取消收藏 ' : '收藏 ') + title);
+        star.title = favorited ? '取消收藏' : '收藏';
+        star.textContent = favorited ? '★' : '☆';
+      }
+    }
+
+    function renderFolderStatus() {
+      folderRefresh.hidden = !folderResult?.name && !importError;
+      if (folderBusy) return;
+      if (folderMessage) folderStatus.textContent = folderMessage;
+      else if (folderResult?.unavailable) folderStatus.textContent = '找不到这个文件夹，可以重新选择。';
+      else if (!folderResult?.name) folderStatus.textContent = '选择一个文件夹即可切换其中的图片。';
+      else folderStatus.textContent = folderResult.name + ' · ' + folderImages.length + ' 张' +
+        (folderResult.limited ? '（已达到显示上限）' : '');
+    }
+
+    async function loadStaticFolder(pick = false, refresh = false) {
+      if (folderBusy && (!pick || folderPicking)) return;
+      const request = ++folderLoad;
+      folderRequested = true;
+      folderBusy = folderRefresh.disabled = true;
+      folderPicking = folderPick.disabled = pick;
+      folderMessage = '';
+      rotationMessage = pick ? '等待选择文件夹…' : '';
+      folderStatus.textContent = pick ? '请选择壁纸文件夹…' : '正在读取文件夹…';
+      renderRotation(getState());
+      try {
+        const result = pick
+          ? await agyFetchJson('/api/theme/static/pick-folder', null, 190000)
+          : await agyFetchJson('/api/theme/static/folder' + (refresh ? '?refresh=1' : ''));
+        if (request !== folderLoad) return;
+        if (result?.canceled) return;
+        if (result?.empty) { folderMessage = '所选文件夹没有可用图片。'; return; }
+        folderImages = readStaticImages(result, FOLDER_IMAGE_ID);
+        folderResult = result;
+        if (pick && folderImages.length && !stopped) {
+          staticFilter = 'folder';
+          staticPage = 0;
+          staticSearch.value = '';
+          folderStatus.textContent = '正在打开文件夹里的图片…';
+          rotationMessage = '正在读取轮换图片…';
+          renderRotation(getState());
+          const saved = folderImages.find(image => image.id === getState().staticWallpaper?.id);
+          const first = saved && await canReadStaticImage(saved) ? saved : await nextReadableStaticImage(folderImages, '', 1);
+          if (!first) folderMessage = '所选文件夹的图片暂时无法打开。';
+          else if (currentPanel() && viewStatic.style.display !== 'none') useStaticWallpaper({ ...staticItemPatch(first), staticPlaylist: 'folder' });
+        }
+      } catch {
+        if (request !== folderLoad) return;
+        folderMessage = pick ? '无法打开文件夹选择器，请重试。' : '无法读取壁纸文件夹，请重试。';
+        if (!folderResult) folderRequested = false;
+      } finally {
+        if (request === folderLoad) {
+          folderBusy = folderPicking = false;
+          rotationMessage = pick ? folderMessage : '';
+          if (currentPanel()) {
+            folderPick.disabled = folderRefresh.disabled = false;
+            renderStaticWallpaper();
+          }
+        }
+      }
+    }
+
+    function rememberImportedImage(images, item) {
+      return STILL_IMAGE_ID.test(item?.id) && !images.some(image => image.id === item.id)
+        ? [item, ...images] : images;
+    }
+
+    async function loadStaticImports() {
+      importsRequested = true;
+      try {
+        const images = readStaticImages(await agyFetchJson('/api/theme/static/import/list'), STILL_IMAGE_ID);
+        importedImages = rememberImportedImage(images, getState().staticWallpaper);
+        importError = false;
+      } catch { importError = true; }
+      if (currentPanel()) renderStaticWallpaper();
+    }
+
+    function renderStaticPreview(st) {
+      if (!staticImage.naturalWidth || staticImage.hidden) {
+        staticPreview.style.removeProperty('background-image');
+        return;
+      }
+      staticPreview.style.backgroundImage = 'url("' + staticImage.src + '")';
+      staticPreview.style.backgroundPosition = st.staticPosition;
+      staticPreview.style.backgroundRepeat = st.staticLayout === 'tile' ? 'repeat' : 'no-repeat';
+      const shell = document.querySelector('.agy-shell');
+      if (shell?.clientWidth && shell.clientHeight) staticPreview.style.aspectRatio = shell.clientWidth + ' / ' + shell.clientHeight;
+      if (staticNeedsPixels(st)) {
+        const width = staticPreview.clientWidth;
+        const height = staticPreview.clientHeight;
+        const previewDensity = (window.devicePixelRatio || 1) * (shell?.clientWidth || width) / width;
+        staticPreview.style.backgroundSize = wallpaperPixelSize(st, staticImage.naturalWidth, staticImage.naturalHeight,
+          width, height, previewDensity) || 'contain';
+      } else staticPreview.style.backgroundSize = STATIC_LAYOUTS[st.staticLayout][1];
+    }
+
+    function setStaticPreviewDimming(dimming) {
+      const theme = THEMES[getState().themeName] || THEMES[DEFAULT_THEME_KEY];
+      const color = theme.overlayRgb || '10, 7, 6';
+      const alpha = overlayOpacity(theme, dimming);
+      const top = theme.clearBackdrop ? alpha : alpha * 0.85;
+      staticPreview.style.setProperty('--agy-sw-preview-shade',
+        'linear-gradient(rgba(' + color + ', ' + top + '), rgba(' + color + ', ' + alpha + '))');
+    }
+
+    function renderStaticWallpaper() {
+      const st = getState();
+      const { customWp, wpEnabled, liveWp, staticWallpaper } = st;
+      const source = staticWallpaperUrl(st);
+      const usingStatic = Boolean(source && wpEnabled && !liveWp && !nativePreview);
+      staticTitle.textContent = source ? (staticWallpaper?.title || (customWp ? '本地图片' : staticEntryId(st).slice(6))) : '请选择一张图片';
+      staticState.textContent = !source ? '' : nativePreview ? '原生对比中' :
+        !wpEnabled ? '已隐藏' : liveWp ? '当前使用动态壁纸' : '使用中';
+      staticToggle.textContent = usingStatic ? '隐藏壁纸' : '使用静态壁纸';
+      staticToggle.disabled = !source;
+      layoutStatus.hidden = usingStatic || !source;
+      layoutStatus.textContent = '铺放和取景会显示在静态预览中。点「使用静态壁纸」应用到主界面。';
+      for (const button of layoutButtons) button.setAttribute('aria-pressed', String(st.staticLayout === button.dataset.swLayout));
+      for (const button of positionButtons) button.setAttribute('aria-pressed', String(st.staticPosition === button.dataset.swPosition));
+      zoomRow.hidden = st.staticLayout !== 'cover';
+      placement.hidden = st.staticLayout === 'stretch';
+      zoomInput.value = st.staticScale;
+      zoomValue.value = st.staticScale + '%';
+      layoutReset.disabled = st.staticLayout === 'cover' && st.staticScale === 100 && st.staticPosition === STATIC_CENTER;
+      if (source && staticImage.getAttribute('src') !== source) {
+        staticResolution.hidden = true;
+        staticImage.hidden = false;
+        staticPreview.style.removeProperty('background-image');
+        staticImage.src = source;
+      } else if (!source) {
+        staticResolution.hidden = true;
+        staticImage.hidden = true;
+        staticImage.removeAttribute('src');
+      }
+      importedImages = rememberImportedImage(importedImages, staticWallpaper);
+      setStaticPreviewDimming(st.dimming);
+      renderStaticPreview(st);
+      renderFolderStatus();
+      renderStaticGallery(st);
+      renderRotation(st);
+    }
+
+    function useStaticWallpaper(patch = {}) {
+      applyTheme({ ...patch, wpEnabled: true, liveWp: null });
+      if (nativePreview) setNativePreview(false);
+      if (currentPanel()) renderStaticWallpaper();
+    }
+
+    staticImage.addEventListener('load', () => {
+      staticResolution.hidden = false;
+      const { staticWallpaper, customWp } = getState();
+      const type = staticWallpaper ? ' · 原图' : customWp ? ' · 旧版导入' : '';
+      staticResolution.textContent = staticImage.naturalWidth + ' × ' + staticImage.naturalHeight + type;
+      renderStaticPreview(getState());
+    });
+    staticImage.addEventListener('error', () => {
+      staticImage.hidden = true;
+      staticResolution.hidden = false;
+      staticResolution.textContent = '图片无法读取';
+      renderStaticPreview(getState());
+    });
+    const staticObserver = typeof ResizeObserver !== 'undefined' && new ResizeObserver(() => {
+      if (currentPanel() && viewStatic.style.display !== 'none') renderStaticPreview(getState());
+    });
+    staticObserver?.observe?.(staticPreview);
+    container.querySelector('#agy-sw-pick').onclick = () => staticFile.click();
+    staticToggle.onclick = () => {
+      if (getState().wpEnabled && !getState().liveWp && !nativePreview) applyTheme({ wpEnabled: false });
+      else useStaticWallpaper();
+    };
+    for (const button of layoutButtons) button.onclick = () => applyTheme({ staticLayout: button.dataset.swLayout });
+    for (const button of positionButtons) button.onclick = () => applyTheme({ staticPosition: button.dataset.swPosition });
+    zoomInput.oninput = () => {
+      zoomValue.value = zoomInput.value + '%';
+      renderStaticPreview({ ...getState(), staticScale: Number(zoomInput.value) });
+    };
+    zoomInput.onchange = () => applyTheme({ staticScale: Number(zoomInput.value) });
+    layoutReset.onclick = () => applyTheme({ staticLayout: 'cover', staticPosition: STATIC_CENTER, staticScale: 100 });
+    folderPick.onclick = () => void loadStaticFolder(true);
+    folderRefresh.onclick = () => { void loadStaticFolder(false, true); void loadStaticImports(); };
+    for (const filter of staticFilters) filter.onclick = () => {
+      staticFilter = filter.dataset.swFilter;
+      staticPage = 0;
+      renderStaticGallery(getState());
+    };
+    staticSearch.oninput = staticSort.onchange = () => { staticPage = 0; renderStaticGallery(getState()); };
+    previousPage.onclick = () => { staticPage--; renderStaticGallery(getState()); };
+    nextPage.onclick = () => { staticPage++; renderStaticGallery(getState()); };
+    staticGrid.addEventListener('error', event => {
+      const img = event.target;
+      if (img.tagName === 'IMG') img.hidden = true;
+    }, true);
+    staticGrid.onclick = event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const { swImage, swFavorite } = button.dataset;
+      if (swFavorite) {
+        const favorites = getState().staticFavorites;
+        if (favorites.length >= 512 && !favorites.includes(swFavorite)) {
+          folderMessage = '收藏夹已满，取消一项收藏后再添加。';
+          renderFolderStatus();
+          return;
+        }
+        const next = favorites.includes(swFavorite) ? favorites.filter(id => id !== swFavorite) : [...favorites, swFavorite];
+        applyTheme({ staticFavorites: next });
+      } else if (swImage) {
+        const image = visibleImages.find(item => item.id === swImage);
+        if (image) void selectStaticImage(async () => await canReadStaticImage(image) ? image : null, { imageId: image.id });
+      }
+    };
+
+    async function selectStaticImage(findImage, { imageId = '', rotation = false, patch = {} } = {}) {
+      const attempt = ++staticSelection;
+      loadingImageId = imageId;
+      failedImageId = '';
+      rotationMessage = rotation ? '正在读取轮换图片…' : '';
+      renderStaticGallery(getState());
+      renderRotation(getState());
+      let image;
+      try { image = await findImage(() => attempt === staticSelection && currentPanel()); } catch {}
+      if (attempt !== staticSelection || !currentPanel() || stopped) return;
+      loadingImageId = '';
+      if (image && viewStatic.style.display !== 'none') {
+        rotationMessage = '';
+        folderMessage = '';
+        useStaticWallpaper({ ...staticItemPatch(image), ...patch });
+      } else {
+        failedImageId = image ? '' : imageId;
+        if (rotation && !image) rotationMessage = '找不到能打开的图片，可以刷新图库或更换轮换来源。';
+        renderStaticGallery(getState());
+        renderRotation(getState());
+      }
+    }
+    for (const [button, direction] of rotationButtons) {
+      button.onclick = () => {
+        const st = getState();
+        const id = st.wpEnabled && !st.liveWp && !nativePreview ? staticEntryId(st) : '';
+        void selectStaticImage(current => nextReadableStaticImage(playlistItems(st), id, direction, current), { rotation: true });
+      };
+    }
+    rotationAction.onclick = () => {
+      const st = getState();
+      const items = playlistItems(st);
+      if (items.length < 2) {
+        if (st.staticPlaylist === 'folder') void loadStaticFolder(true);
+        else {
+          staticFilter = 'all';
+          staticPage = 0;
+          staticSearch.value = '';
+          renderStaticGallery(st);
+          staticSearch.focus();
+          container.querySelector('#agy-sw-library').scrollIntoView({ block: 'start' });
+        }
+        return;
+      }
+      const id = staticEntryId(st);
+      const active = st.wpEnabled && !st.liveWp && !nativePreview && items.some(image => image.id === id);
+      rotationMessage = '';
+      if (active) {
+        applyTheme({ staticInterval: st.staticInterval ? 0 : 5 });
+      } else {
+        updateRotation({ staticInterval: st.staticInterval || 5 });
+      }
+    };
+    function resetSelectionFeedback() {
+      staticSelection++;
+      loadingImageId = '';
+      rotationMessage = '';
+    }
+    function updateRotation(patch) {
+      resetSelectionFeedback();
+      const st = { ...getState(), ...patch };
+      const items = playlistItems(st);
+      const active = st.wpEnabled && !st.liveWp && !nativePreview && items.some(image => image.id === staticEntryId(st));
+      if (st.staticInterval && items.length >= 2 && !active) {
+        const find = current => nextReadableStaticImage(items, '', st.staticOrder === 'random' ? 'random' : 1, current);
+        void selectStaticImage(find, { rotation: true, patch });
+      } else applyTheme(patch);
+    }
+    rotationPlaylist.onchange = () => updateRotation({ staticPlaylist: rotationPlaylist.value });
+    rotationInterval.onchange = () => updateRotation({ staticInterval: Number(rotationInterval.value) });
+    rotationOrder.onchange = () => applyTheme({ staticOrder: rotationOrder.value });
 
     const slider = container.querySelector('#agy-dim-slider');
     const valLabel = container.querySelector('#agy-dim-val');
     const weDimSlider = container.querySelector('#agy-we-dim-slider');
     const weDimVal = container.querySelector('#agy-we-dim-val');
-    function onDimInput(v) {
+    let pendingSliders = {};
+    const previewSliders = oncePerFrame(() => {
+      if (!currentPanel() || nativePreview) return;
+      const shell = document.querySelector('.agy-shell');
+      if (!shell || !Object.keys(pendingSliders).length) return;
+      const st = getState();
+      const theme = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY];
+      const alpha = overlayOpacity(theme, pendingSliders.dimming ?? st.dimming);
+      shell.style.setProperty('--agy-overlay-alpha', String(alpha));
+      shell.style.setProperty('--agy-overlay-top', String(alpha * 0.85));
+      shell.style.setProperty('--agy-preview-glass', 'none');
+      shell.style.setProperty('--agy-preview-filter', 'blur(' + (pendingSliders.glassBlur ?? st.glassBlur) + 'px)');
+    });
+    function commitSliders() {
+      if (!Object.keys(pendingSliders).length) return;
+      const patch = pendingSliders;
+      pendingSliders = {};
+      applyTheme(patch);
+    }
+    function setDimmingControls(v) {
       if (slider) slider.value = v;
       if (valLabel) valLabel.textContent = v + '%';
       if (weDimSlider) weDimSlider.value = v;
       if (weDimVal) weDimVal.textContent = v + '%';
-      applyTheme({ dimming: v });
+      if (viewStatic.style.display !== 'none') setStaticPreviewDimming(v);
+    }
+    function onDimInput(v) {
+      setDimmingControls(v);
+      pendingSliders.dimming = v;
+      previewSliders();
     }
     if (slider) slider.addEventListener('input', (e) => onDimInput(parseInt(e.target.value, 10)));
     if (weDimSlider) weDimSlider.addEventListener('input', (e) => onDimInput(parseInt(e.target.value, 10)));
-
-    const wpToggle = container.querySelector('#agy-wp-toggle');
-    wpToggle.addEventListener('change', (e) => {
-      applyTheme({ wpEnabled: e.target.checked });
-    });
-
-    const wpUpload = container.querySelector('#agy-wp-upload');
-    wpUpload.addEventListener('change', (e) => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      compressWallpaperFile(file, (dataUrl) => {
-        applyTheme({ customWp: dataUrl, wpEnabled: true, liveWp: null });
-        updateWeOffButton(null);
-        renderWeCards(weSearch ? weSearch.value : '');
-        const toggle = container.querySelector('#agy-wp-toggle');
-        if (toggle) toggle.checked = true;
-      });
-    });
 
     const userAvUpload = container.querySelector('#agy-user-av-upload');
     const userAvPreview = container.querySelector('#agy-user-av-preview');
@@ -2356,6 +3529,7 @@
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         compressAvatarFile(file, (dataUrl) => {
+          if (!currentPanel()) return;
           applyTheme({ userAvatar: dataUrl });
           syncAvPreview(userAvPreview, dataUrl, 'U');
         });
@@ -2372,6 +3546,7 @@
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         compressAvatarFile(file, (dataUrl) => {
+          if (!currentPanel()) return;
           applyTheme({ agentAvatar: dataUrl });
           syncAvPreview(agentAvPreview, dataUrl, 'AI');
         });
@@ -2390,9 +3565,15 @@
       blurSlider.addEventListener('input', (e) => {
         const v = parseInt(e.target.value, 10);
         if (blurLabel) blurLabel.textContent = v + 'px';
-        applyTheme({ glassBlur: v });
+        pendingSliders.glassBlur = v;
+        previewSliders();
       });
     }
+
+    [slider, weDimSlider, blurSlider].forEach(control => {
+      control?.addEventListener('change', commitSliders);
+      control?.addEventListener('blur', commitSliders);
+    });
 
     const avSizeSlider = container.querySelector('#agy-av-size');
     const avSizeVal = container.querySelector('#agy-av-size-val');
@@ -2428,8 +3609,8 @@
         const json = JSON.stringify(getState(), null, 2);
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           navigator.clipboard.writeText(json).then(() => {
-            exportBtn.textContent = '已复制 ✓';
-            setTimeout(() => { exportBtn.textContent = '导出 JSON'; }, 1500);
+            exportBtn.textContent = '已复制';
+            later(() => { exportBtn.textContent = '复制完整配置'; }, 1500);
           }).catch(() => {
             if (importBox && importText) {
               importBox.style.display = 'flex';
@@ -2458,7 +3639,7 @@
             throw new Error('配置必须是 JSON 对象');
           }
           const allowed = {};
-          const keys = ['themeName', 'bubbleName', 'inputStyle', 'dimming', 'wpEnabled', 'customWp', 'userAvatar', 'agentAvatar', 'glassBlur', 'avatarSize', 'avatarRadius', 'liveWp'];
+          const keys = Object.keys(stateKeys);
           keys.forEach((k) => {
             if (parsed[k] !== undefined) allowed[k] = parsed[k];
           });
@@ -2470,104 +3651,114 @@
       });
     }
 
-    const resetBtn = container.querySelector('#agy-reset-btn');
-    resetBtn.addEventListener('click', () => {
-      localStorage.removeItem(STORAGE_CUSTOM_WP);
-      localStorage.removeItem(STORAGE_USER_AVATAR);
-      localStorage.removeItem(STORAGE_AGENT_AVATAR);
-      localStorage.removeItem(STORAGE_GLASS_BLUR);
-      localStorage.removeItem(STORAGE_AVATAR_SIZE);
-      localStorage.removeItem(STORAGE_AVATAR_RADIUS);
-      localStorage.removeItem(STORAGE_THEME);
-      localStorage.removeItem(STORAGE_BUBBLE);
-      localStorage.removeItem(STORAGE_INPUT);
-      localStorage.removeItem(STORAGE_DIMMING);
-      localStorage.removeItem(STORAGE_WP_ENABLED);
-      localStorage.removeItem(STORAGE_LIVE_WP);
+    container.querySelector('#agy-reset-btn').addEventListener('click', () => {
       applyTheme({
         themeName: DEFAULT_THEME_KEY,
         bubbleName: DEFAULT_THEME_KEY,
         inputStyle: 'sync',
-        dimming: 69,
-        wpEnabled: true,
-        customWp: '',
         userAvatar: '',
         agentAvatar: '',
         glassBlur: 3,
         avatarSize: 32,
         avatarRadius: 50,
-        liveWp: null
+        palette: null
       });
-      const defTh = THEMES[DEFAULT_THEME_KEY] || {};
-      syncAvPreview(userAvPreview, defTh.userAvatar || '', 'U');
-      syncAvPreview(agentAvPreview, defTh.agentAvatar || '', 'AI');
-      if (userAvPreview) userAvPreview.style.borderRadius = '50%';
-      if (agentAvPreview) agentAvPreview.style.borderRadius = '50%';
-      if (slider) slider.value = 69;
-      if (valLabel) valLabel.textContent = '69%';
-      if (blurSlider) blurSlider.value = 3;
-      if (blurLabel) blurLabel.textContent = '3px';
-      if (avSizeSlider) avSizeSlider.value = 32;
-      if (avSizeVal) avSizeVal.textContent = '32px';
-      if (avRadSlider) avRadSlider.value = 50;
-      if (avRadVal) avRadVal.textContent = '50%';
-      if (wpToggle) wpToggle.checked = true;
-
-      container.querySelectorAll('.agy-preset-card').forEach(c => {
-        const isSel = c.dataset.name === DEFAULT_THEME_KEY;
-        c.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-        const slot = c.querySelector('.agy-card-check-slot');
-        if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-      });
-      container.querySelectorAll('.agy-bubble-card').forEach(b => {
-        const isSel = b.dataset.name === DEFAULT_THEME_KEY;
-        b.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-        b.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
-        const slot = b.querySelector('.agy-card-check-slot');
-        if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-      });
-      container.querySelectorAll('.agy-input-card').forEach(c => {
-        const isSel = c.dataset.style === 'sync';
-        c.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-        c.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
-        const slot = c.querySelector('.agy-card-check-slot');
-        if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-      });
-      updateInputPreviews(DEFAULT_THEME_KEY);
+      renderThemePanels(container);
     });
 
     const weGrid = container.querySelector('#agy-we-grid');
     const weInspector = container.querySelector('#agy-we-inspector');
     const weStatus = container.querySelector('#agy-we-status');
+    const weQuery = container.querySelector('#agy-we-query');
     const weSearch = container.querySelector('#agy-we-search');
     const weSort = container.querySelector('#agy-we-sort');
     const weRefreshBtn = container.querySelector('#agy-we-refresh-btn');
+    const weImportInput = container.querySelector('#agy-we-file');
     const weOffBtn = container.querySelector('#agy-we-off-btn');
     const wePauseBlurToggle = container.querySelector('#agy-we-pause-blur');
     const weAudioToggle = container.querySelector('#agy-we-audio');
     const weCatPills = container.querySelectorAll('.agy-we-cat-pill');
+    const weCats = container.querySelector('#agy-we-cat-bar');
+    const weNowTitle = container.querySelector('#agy-we-now-title');
+    const weNowState = container.querySelector('#agy-we-now-state');
+    const weNowMeta = container.querySelector('#agy-we-now-meta');
+    const weNowCover = container.querySelector('#agy-we-current-cover');
+    const weNowImage = weNowCover.querySelector('img');
+    const weDeleteDialog = container.querySelector('#agy-we-delete-confirm');
+    const weDeleteStatus = container.querySelector('#agy-we-delete-status');
+    const weDeletedIds = new Set();
+    const weDeletingIds = new Set();
+    const weCoverJobs = new Set();
+    const weCoverIntake = new AbortController();
+    let weCoverQueue = Promise.resolve();
+    let weDeleteItem;
+    let weWorkshopItems = [];
+    let weLocalItems = [];
     let weAllItems = [];
+    let weItemsById = new Map();
     let weActiveCat = 'all';
+    let weListRequested = false;
+    let weListLoading = false;
+    let weListIssue = '';
+    let weListVersion = 0;
+    let weSearchTimer;
+    let weResults = [];
+    let weRendered = 0;
+    const weCards = new Map();
+
+    function isLocalVideo(id) {
+      return /^import-[a-f\d]{32}$/.test(id);
+    }
+
+    function weTypeLabel(item) {
+      if (String(item.category).startsWith('scene')) return '场景';
+      return item.type === 'web' ? '网页' : item.type === 'video' ? '视频' : '图片';
+    }
+
+    function weSourceLabel(item) {
+      return isLocalVideo(item.id) ? '本地视频' : `创意工坊 · ${weTypeLabel(item)}`;
+    }
+
+    function wePreviewUrl(item) {
+      return (item?.previewFile && buildMediaUrl(item.id, item.previewFile)) || localVideoPoster(item);
+    }
+
+    function renderWeOverview() {
+      const { liveWp, wpEnabled, performanceMode } = getState();
+      const item = liveWp && { ...liveWp, ...weItemsById.get(liveWp.id) };
+      weNowTitle.textContent = liveWp?.title || (wpEnabled ? '静态壁纸' : '壁纸已关闭');
+      weNowTitle.title = liveWp?.title || '';
+      weNowState.textContent = !liveWp ? '' : nativePreview ? '原生对比中' :
+        !wpEnabled ? '壁纸已关闭' : performanceMode === 'static' ? '仅显示封面' : '使用中';
+      const size = item && (item.sizeMb || (Number.isFinite(item.size) && `${Number((item.size / 1048576).toFixed(1))} MB`));
+      weNowMeta.textContent = item ? [weSourceLabel(item), item.resolution, size, item.author].filter(Boolean).join(' · ') : '';
+      weNowMeta.hidden = !item;
+      const preview = wePreviewUrl(item);
+      weNowCover.hidden = !item;
+      weNowImage.hidden = !preview;
+      if (preview) {
+        if (weNowImage.getAttribute('src') !== preview) weNowImage.src = preview;
+      } else {
+        weNowImage.removeAttribute('src');
+      }
+      weOffBtn.hidden = !liveWp;
+    }
 
     function renderWeInspector() {
       if (!weInspector) return;
       const curLive = getState().liveWp;
+      weInspector.hidden = !curLive?.id;
       if (!curLive || !curLive.id) {
-        weInspector.innerHTML = `
-          <div style="font-size: 14px; font-weight: 600; color: #f4f4f5;">壁纸设置</div>
-          <div style="font-size: 12px; color: #9ca3af; line-height: 1.55;">在左侧壁纸列表中任意点选一张壁纸，即可在此调整音量、播放速度、鼠标视差、填充方式、位置、翻转、滤镜与色彩等参数。</div>
-        `;
+        weInspector.replaceChildren();
+        weInspector.removeAttribute('data-wallpaper-id');
         return;
       }
 
-      const catalogItem = weAllItems.find(x => x.id === curLive.id) || curLive;
+      const advancedOpen = weInspector.dataset.wallpaperId === curLive.id && weInspector.querySelector('details')?.open;
+      weInspector.dataset.wallpaperId = curLive.id;
+      const catalogItem = { ...curLive, ...weItemsById.get(curLive.id) };
       const customProps = Array.isArray(catalogItem.customProps) ? catalogItem.customProps : [];
       const savedWe = (catalogItem.savedWeProps && typeof catalogItem.savedWeProps === 'object') ? catalogItem.savedWeProps : {};
-      const codexCache = (typeof window !== 'undefined' && window.__AGY_CODEX_MEDIA_CACHE__) ? window.__AGY_CODEX_MEDIA_CACHE__ : null;
-      const prevCacheKey = catalogItem.previewFile ? `${catalogItem.id}|${catalogItem.previewFile}` : '';
-      const prevUrl = catalogItem.previewFile
-        ? (IS_CODEX ? ((codexCache && codexCache[prevCacheKey]) || '') : buildMediaUrl(catalogItem.id, catalogItem.previewFile))
-        : '';
       const cfg = (curLive.settings && typeof curLive.settings === 'object') ? curLive.settings : {};
 
       const audioRecording = cfg.audioRecording !== undefined
@@ -2576,7 +3767,7 @@
       const schemeColor = cfg.schemeColor || catalogItem.schemeColor || '#19191d';
       const volume = cfg.volume !== undefined ? Number(cfg.volume) : 0;
       const speed = cfg.speed !== undefined ? Number(cfg.speed) : 100;
-      const mouseParallax = cfg.mouseParallax !== undefined ? Boolean(cfg.mouseParallax) : true;
+      const mouseParallax = cfg.mouseParallax === true;
       const fit = cfg.fit || 'cover';
       const posX = cfg.posX !== undefined ? Number(cfg.posX) : 50;
       const posY = cfg.posY !== undefined ? Number(cfg.posY) : 50;
@@ -2589,153 +3780,70 @@
       const hue = cfg.hue !== undefined ? Number(cfg.hue) : 0;
       const customValues = (cfg.customValues && typeof cfg.customValues === 'object') ? cfg.customValues : {};
 
-      const typeLabel = catalogItem.category === 'scene' || catalogItem.category === 'scene-video'
-        ? '场景'
-        : (catalogItem.type === 'video' ? '视频' : '网页');
-      const resLabel = catalogItem.resolution || '3840 x 2160 - 4K';
-      const sizeLabel = catalogItem.sizeMb || '17 MB';
-      const authorName = catalogItem.author || '壁纸作者';
-      const subCount = catalogItem.subCount || 120;
-      const tags = Array.isArray(catalogItem.tags) && catalogItem.tags.length
-        ? catalogItem.tags.map(tg => tg === 'G - All ages' ? '全年龄' : (tg === 'Customizable' ? '可自定义' : (tg === 'Audio responsive' ? '音频响应' : tg)))
-        : [typeLabel, '全年龄', ...(customProps.length ? ['可自定义'] : [])];
-
-      let favMap = {};
-      try {
-        favMap = JSON.parse(localStorage.getItem('agy_we_favs_v1') || '{}') || {};
-      } catch (e) {}
-      const isFav = Boolean(favMap[catalogItem.id]);
-
-      const weBlue = '#2b7de9';
+      const steamItem = /^\d{1,24}$/.test(catalogItem.id);
+      const isFav = Boolean(storageJson('agy_we_favs_v1', {})?.[catalogItem.id]);
 
       weInspector.innerHTML = `
-        <style>
-          #agy-we-inspector::-webkit-scrollbar { width: 5px; }
-          #agy-we-inspector::-webkit-scrollbar-track { background: #16171a; }
-          #agy-we-inspector::-webkit-scrollbar-thumb { background: #2b7de9; border-radius: 9999px; }
-          #agy-we-inspector .we-row { display: flex; justify-content: space-between; align-items: center; min-height: 28px; gap: 8px; font-size: 12.5px; color: #d8dade; }
-          #agy-we-inspector .we-lbl { display: flex; align-items: center; gap: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          #agy-we-inspector .we-ico { width: 15px; text-align: center; color: #c4c7ce; font-size: 13px; flex-shrink: 0; }
-          #agy-we-inspector .we-chk { width: 17px; height: 17px; accent-color: ${weBlue}; cursor: pointer; border-radius: 4px; flex-shrink: 0; }
-          #agy-we-inspector .we-rng-wrap { display: flex; align-items: center; gap: 8px; width: 150px; flex-shrink: 0; }
-          #agy-we-inspector .we-rng { flex: 1; height: 4px; accent-color: ${weBlue}; cursor: pointer; }
-          #agy-we-inspector .we-num { width: 28px; text-align: right; font-size: 12px; color: #e4e6eb; font-variant-numeric: tabular-nums; }
-          #agy-we-inspector .we-sel { width: 146px; background: #2b2d33; border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; padding: 4px 8px; color: #e4e6eb; font-size: 12px; outline: none; cursor: pointer; }
-        </style>
-
-        <div id="agy-we-inspector-prev" style="position: relative; height: 162px; width: 100%; border-radius: 6px; overflow: hidden; background: #141519 ${prevUrl ? `url('${prevUrl}') center/cover no-repeat` : ''}; flex-shrink: 0;">
-          <div style="position: absolute; inset: 0; background: linear-gradient(180deg, rgba(28,29,33,0) 55%, rgba(28,29,33,0.92) 100%);"></div>
-        </div>
-
-        <div style="margin-top: -6px; display: flex; flex-direction: column; gap: 7px;">
-          <div style="font-size: 15.5px; font-weight: 600; color: #ffffff; line-height: 1.3; word-break: break-word;">${escapeHtml(catalogItem.title)}</div>
-
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-            <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
-              <div style="width: 22px; height: 22px; border-radius: 50%; background: #2b2d33 ${prevUrl ? `url('${prevUrl}') center/cover no-repeat` : ''}; border: 1px solid rgba(255,255,255,0.2); flex-shrink: 0;"></div>
-              <span style="font-size: 13px; color: #3b82f6; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(authorName)}</span>
-            </div>
-            <span style="padding: 2px 9px; border-radius: 9999px; background: #2b2d33; color: #d8dade; font-size: 11.5px; font-weight: 500; flex-shrink: 0;">👥 ${subCount}</span>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #c4c7ce;">
-            <span style="color: #4ade80;">🏆</span>
-            <span>${escapeHtml(typeLabel)} &middot; ${escapeHtml(resLabel)} &middot; ${escapeHtml(sizeLabel)}</span>
-          </div>
-
-          <div style="display: flex; flex-wrap: wrap; gap: 5px; margin-top: 1px;">
-            ${tags.map(tg => `<span style="padding: 2.5px 9px; border-radius: 9999px; background: #2b2d33; color: #c4c7ce; font-size: 11.5px;">${escapeHtml(tg)}</span>`).join('')}
-          </div>
-
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
-            <div style="color: ${weBlue}; font-size: 16px; letter-spacing: 5px; user-select: none;">★★★★★</div>
-            <button id="agy-insp-fav-btn" type="button" title="收藏" style="width: 34px; height: 26px; border-radius: 4px; border: none; background: #2b2d33; color: ${isFav ? '#ef4444' : '#ffffff'}; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">♥</button>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 5px; position: relative;">
-            <button type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 5px; cursor: default;">✓ 已加载</button>
-            <button id="agy-insp-steam-btn" type="button" title="在 Steam 创意工坊中打开" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">❂</button>
-            <button id="agy-insp-menu-btn" type="button" title="目录操作" style="width: 32px; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center;">☰</button>
-            <div id="agy-insp-ctx-menu" style="display: none; position: absolute; right: 0; top: 32px; z-index: 20; background: #25272c; border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,0.65); min-width: 175px; flex-direction: column; gap: 2px;">
-              <button id="agy-insp-open-dir" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📂 在资源管理器中打开</button>
-              <button id="agy-insp-copy-id" type="button" style="text-align: left; padding: 6px 10px; border: none; border-radius: 4px; background: transparent; color: #e4e6eb; font-size: 12px; cursor: pointer;">📋 复制壁纸 ID (${escapeHtml(catalogItem.id)})</button>
-            </div>
-          </div>
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
-          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">壁纸设置</span>
-          <div style="flex: 1; height: 1px; background: #26436c;"></div>
-          <button id="agy-insp-reset" type="button" style="padding: 3px 9px; border-radius: 4px; background: #2b2d33; border: none; color: #e4e6eb; font-size: 11.5px; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap;">↻ 恢复默认</button>
-        </div>
-
-        <div style="display: flex; flex-direction: column; gap: 8px;">
-          <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🎙</span><span>音频响应</span></span>
-            <input id="agy-insp-audiorec" class="we-chk" type="checkbox" ${audioRecording ? 'checked' : ''} />
-          </label>
-
-          <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🎨</span><span>主题主色</span></span>
-            <input id="agy-insp-schemecolor" type="color" value="${escapeHtml(schemeColor)}" style="width: 38px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.22); border-radius: 4px; background: #141519; cursor: pointer;" />
-          </label>
-
+        <div class="we-inspector-top">
+          ${catalogItem.type === 'video' ? `
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🔊</span><span>音量</span></span>
+            <span class="we-lbl"><span>播放速度</span></span>
             <div class="we-rng-wrap">
-              <input id="agy-insp-vol" class="we-rng" type="range" min="0" max="100" value="${volume}" />
-              <span id="agy-insp-vol-val" class="we-num">${volume}</span>
+              <input id="agy-insp-speed" aria-label="播放速度" class="we-rng" type="range" min="10" max="200" value="${speed}" />
+              <span id="agy-insp-speed-val" class="we-num">${speed}%</span>
             </div>
           </div>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">▶</span><span>播放速度</span></span>
+            <span class="we-lbl"><span>音量</span></span>
             <div class="we-rng-wrap">
-              <input id="agy-insp-speed" class="we-rng" type="range" min="10" max="200" value="${speed}" />
-              <span id="agy-insp-speed-val" class="we-num">${speed}</span>
+              <input id="agy-insp-vol" aria-label="音量" class="we-rng" type="range" min="0" max="100" value="${volume}" />
+              <span id="agy-insp-vol-val" class="we-num">${volume}%</span>
             </div>
           </div>
-
+          ` : ''}
+          <div class="we-row">
+            <span class="we-lbl"><span>填充方式</span></span>
+            <select id="agy-insp-fit" aria-label="填充方式" class="we-sel we-field">
+              <option value="cover" ${fit === 'cover' ? 'selected' : ''}>铺满裁剪</option>
+              <option value="none" ${fit === 'none' ? 'selected' : ''}>居中原始</option>
+              <option value="contain" ${fit === 'contain' ? 'selected' : ''}>完整适应</option>
+              <option value="fill" ${fit === 'fill' ? 'selected' : ''}>拉伸填满</option>
+              <option value="free" ${fit === 'free' ? 'selected' : ''}>自由定位</option>
+            </select>
+          </div>
+        </div>
+        <details class="we-advanced" ${advancedOpen ? 'open' : ''}>
+          <summary>更多画面设置</summary>
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">🖱</span><span>鼠标视差</span></span>
+            <span class="we-lbl" title="画质优先模式下，壁纸会随指针轻微移动">跟随鼠标</span>
             <input id="agy-insp-parallax" class="we-chk" type="checkbox" ${mouseParallax ? 'checked' : ''} />
           </label>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🖼</span><span>填充方式</span></span>
-            <select id="agy-insp-fit" class="we-sel">
-              <option value="cover" ${fit === 'cover' ? 'selected' : ''}>铺满裁剪 (Cover)</option>
-              <option value="none" ${fit === 'none' ? 'selected' : ''}>居中原始 (Center)</option>
-              <option value="contain" ${fit === 'contain' ? 'selected' : ''}>完整适应 (Contain)</option>
-              <option value="fill" ${fit === 'fill' ? 'selected' : ''}>拉伸填满 (Stretch)</option>
-              <option value="free" ${fit === 'free' ? 'selected' : ''}>自由定位 (Free)</option>
-            </select>
-          </div>
-
-          <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">↔</span><span>水平位置</span></span>
+            <span class="we-lbl"><span>水平位置</span></span>
             <div class="we-rng-wrap">
-              <input id="agy-insp-posx" class="we-rng" type="range" min="0" max="100" value="${posX}" />
+              <input id="agy-insp-posx" aria-label="水平位置" class="we-rng" type="range" min="0" max="100" value="${posX}" />
               <span id="agy-insp-posx-val" class="we-num">${posX}</span>
             </div>
           </div>
 
           <div id="agy-insp-posy-row" class="we-row" style="display: ${fit === 'free' ? 'flex' : 'none'};">
-            <span class="we-lbl"><span class="we-ico">↕</span><span>垂直位置</span></span>
+            <span class="we-lbl"><span>垂直位置</span></span>
             <div class="we-rng-wrap">
-              <input id="agy-insp-posy" class="we-rng" type="range" min="0" max="100" value="${posY}" />
+              <input id="agy-insp-posy" aria-label="垂直位置" class="we-rng" type="range" min="0" max="100" value="${posY}" />
               <span id="agy-insp-posy-val" class="we-num">${posY}</span>
             </div>
           </div>
 
           <label class="we-row" style="cursor: pointer;">
-            <span class="we-lbl"><span class="we-ico">⇄</span><span>水平翻转</span></span>
+            <span class="we-lbl"><span>水平翻转</span></span>
             <input id="agy-insp-flip" class="we-chk" type="checkbox" ${flip ? 'checked' : ''} />
           </label>
 
           <div class="we-row">
-            <span class="we-lbl"><span class="we-ico">🫧</span><span>画面滤镜</span></span>
-            <select id="agy-insp-imgfilter" class="we-sel">
+            <span class="we-lbl"><span>画面滤镜</span></span>
+            <select id="agy-insp-imgfilter" aria-label="画面滤镜" class="we-sel we-field">
               <option value="none" ${imageFilter === 'none' ? 'selected' : ''}>无</option>
               <option value="pixelate" ${imageFilter === 'pixelate' ? 'selected' : ''}>像素化</option>
               <option value="bilinear" ${imageFilter === 'bilinear' ? 'selected' : ''}>双线性平滑</option>
@@ -2753,38 +3861,47 @@
 
           <div id="agy-insp-color-box" style="display: ${showColor ? 'flex' : 'none'}; flex-direction: column; gap: 7px; padding: 8px 10px; border-radius: 6px; background: #151619; border: 1px solid rgba(255,255,255,0.07);">
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">☀</span><span>亮度</span></span>
+              <span class="we-lbl"><span>亮度</span></span>
               <div class="we-rng-wrap">
-                <input id="agy-insp-brs" class="we-rng" type="range" min="50" max="150" value="${brs}" />
+                <input id="agy-insp-brs" aria-label="亮度" class="we-rng" type="range" min="50" max="150" value="${brs}" />
                 <span id="agy-insp-brs-val" class="we-num">${brs}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">◑</span><span>对比度</span></span>
+              <span class="we-lbl"><span>对比度</span></span>
               <div class="we-rng-wrap">
-                <input id="agy-insp-con" class="we-rng" type="range" min="50" max="150" value="${con}" />
+                <input id="agy-insp-con" aria-label="对比度" class="we-rng" type="range" min="50" max="150" value="${con}" />
                 <span id="agy-insp-con-val" class="we-num">${con}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">💧</span><span>饱和度</span></span>
+              <span class="we-lbl"><span>饱和度</span></span>
               <div class="we-rng-wrap">
-                <input id="agy-insp-sat" class="we-rng" type="range" min="0" max="200" value="${sat}" />
+                <input id="agy-insp-sat" aria-label="饱和度" class="we-rng" type="range" min="0" max="200" value="${sat}" />
                 <span id="agy-insp-sat-val" class="we-num">${sat}</span>
               </div>
             </div>
             <div class="we-row">
-              <span class="we-lbl"><span class="we-ico">🌈</span><span>色相偏移</span></span>
+              <span class="we-lbl"><span>色相偏移</span></span>
               <div class="we-rng-wrap">
-                <input id="agy-insp-hue" class="we-rng" type="range" min="0" max="360" value="${hue}" />
+                <input id="agy-insp-hue" aria-label="色相偏移" class="we-rng" type="range" min="0" max="360" value="${hue}" />
                 <span id="agy-insp-hue-val" class="we-num">${hue}</span>
               </div>
             </div>
           </div>
-        </div>
+          ${catalogItem.category === 'scene' ? `
+          <label class="we-row" style="cursor: pointer;">
+            <span class="we-lbl"><span>音频响应</span></span>
+            <input id="agy-insp-audiorec" class="we-chk" type="checkbox" ${audioRecording ? 'checked' : ''} />
+          </label>
 
+          <label class="we-row" style="cursor: pointer;">
+            <span class="we-lbl"><span>主题主色</span></span>
+            <input id="agy-insp-schemecolor" type="color" value="${escapeHtml(schemeColor)}" style="width: 38px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.22); border-radius: 4px; background: #141519; cursor: pointer;" />
+          </label>
+          ` : ''}
         ${customProps.length ? `
-          <div style="height: 1px; background: #26436c; margin: 4px 0;"></div>
+          <p class="we-meta">场景参数</p>
           <div style="display: flex; flex-direction: column; gap: 8px;">
             ${customProps.map(p => {
               const curVal = customValues[p.key] !== undefined
@@ -2823,7 +3940,7 @@
                 return `
                   <div class="we-row">
                     <span class="we-lbl" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
-                    <select class="agy-insp-cprop we-sel" data-key="${escapeHtml(p.key)}" data-type="combo">
+                    <select class="agy-insp-cprop we-sel we-field" data-key="${escapeHtml(p.key)}" data-type="combo">
                       ${p.options.map(opt => `<option value="${escapeHtml(opt.value)}" ${String(curVal) === String(opt.value) ? 'selected' : ''}>${escapeHtml(opt.label || opt.value)}</option>`).join('')}
                     </select>
                   </div>
@@ -2833,15 +3950,20 @@
             }).join('')}
           </div>
         ` : ''}
-
-        <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
-          <span style="font-size: 13px; font-weight: 500; color: #e4e6eb; white-space: nowrap;">壁纸参数预设</span>
-          <div style="flex: 1; height: 1px; background: #26436c;"></div>
-        </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <button id="agy-insp-preset-load" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">📁 读取</button>
-          <button id="agy-insp-preset-save" type="button" style="flex: 1; height: 28px; border-radius: 4px; border: none; background: #2b2d33; color: #e4e6eb; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px;">💾 保存</button>
-        </div>
+          <div class="we-actions">
+            <button id="agy-insp-reset" class="we-button" type="button">恢复默认</button>
+            <button id="agy-insp-preset-save" class="we-button" type="button">保存参数</button>
+            <button id="agy-insp-preset-load" class="we-button" type="button">读取参数</button>
+          </div>
+          ${steamItem ? `
+            <div class="we-actions">
+              <button id="agy-insp-fav-btn" class="we-button" type="button" aria-pressed="${isFav}">收藏</button>
+              <button id="agy-insp-steam-btn" class="we-button" type="button">Steam 工坊</button>
+              <button id="agy-insp-open-dir" class="we-button" type="button">打开目录</button>
+              <button id="agy-insp-copy-id" class="we-button" type="button">复制 ID</button>
+            </div>
+          ` : ''}
+        </details>
       `;
 
       function patchLiveSettings(patch, rebuildScene = false) {
@@ -2863,16 +3985,6 @@
         applyTheme({ liveWp: nextLive });
       }
 
-      if (IS_CODEX && catalogItem.previewFile && !prevUrl) {
-        const inspPrev = weInspector.querySelector('#agy-we-inspector-prev');
-        if (inspPrev) {
-          resolveCodexMediaUrl(catalogItem.id, catalogItem.previewFile, (dataUrl) => {
-            if (!dataUrl || !inspPrev.isConnected) return;
-            inspPrev.style.background = `#141519 url('${dataUrl}') center/cover no-repeat`;
-          });
-        }
-      }
-
       const favBtn = weInspector.querySelector('#agy-insp-fav-btn');
       if (favBtn) {
         favBtn.addEventListener('click', () => {
@@ -2880,7 +3992,7 @@
             const m = JSON.parse(localStorage.getItem('agy_we_favs_v1') || '{}') || {};
             m[catalogItem.id] = !m[catalogItem.id];
             localStorage.setItem('agy_we_favs_v1', JSON.stringify(m));
-            favBtn.style.color = m[catalogItem.id] ? '#ef4444' : '#ffffff';
+            favBtn.setAttribute('aria-pressed', String(m[catalogItem.id]));
           } catch (e) {}
         });
       }
@@ -2892,26 +4004,16 @@
         });
       }
 
-      const menuBtn = weInspector.querySelector('#agy-insp-menu-btn');
-      const ctxMenu = weInspector.querySelector('#agy-insp-ctx-menu');
-      if (menuBtn && ctxMenu) {
-        menuBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          ctxMenu.style.display = ctxMenu.style.display === 'none' ? 'flex' : 'none';
-        });
-      }
       const openDirBtn = weInspector.querySelector('#agy-insp-open-dir');
       if (openDirBtn) {
         openDirBtn.addEventListener('click', () => {
           agyFetchJson(`/api/we/open-folder?id=${encodeURIComponent(catalogItem.id)}`).catch(() => {});
-          if (ctxMenu) ctxMenu.style.display = 'none';
         });
       }
       const copyIdBtn = weInspector.querySelector('#agy-insp-copy-id');
       if (copyIdBtn) {
         copyIdBtn.addEventListener('click', () => {
           if (navigator.clipboard) navigator.clipboard.writeText(catalogItem.id).catch(() => {});
-          if (ctxMenu) ctxMenu.style.display = 'none';
         });
       }
 
@@ -2955,7 +4057,7 @@
       if (volEl) {
         volEl.addEventListener('input', (e) => {
           const v = parseInt(e.target.value, 10);
-          if (volVal) volVal.textContent = String(v);
+          if (volVal) volVal.textContent = v + '%';
           if (v > 0 && !getState().liveAudio) {
             if (weAudioToggle) weAudioToggle.checked = true;
             applyTheme({ liveAudio: true });
@@ -2969,7 +4071,7 @@
       if (spEl) {
         spEl.addEventListener('input', (e) => {
           const v = parseInt(e.target.value, 10);
-          if (spVal) spVal.textContent = String(v);
+          if (spVal) spVal.textContent = v + '%';
           patchLiveSettings({ speed: v }, false);
         });
       }
@@ -3071,7 +4173,7 @@
             map[catalogItem.id] = latest.settings || {};
             localStorage.setItem('agy_we_presets_v1', JSON.stringify(map));
             presetSaveBtn.textContent = '✓ 已保存';
-            setTimeout(() => { presetSaveBtn.textContent = '💾 保存'; }, 1200);
+            later(() => { presetSaveBtn.textContent = '保存参数'; }, 1200);
           } catch (e) {}
         });
       }
@@ -3085,7 +4187,7 @@
               renderWeInspector();
             } else {
               presetLoadBtn.textContent = '暂无记录';
-              setTimeout(() => { presetLoadBtn.textContent = '📁 读取'; }, 1200);
+              later(() => { presetLoadBtn.textContent = '读取参数'; }, 1200);
             }
           } catch (e) {}
         });
@@ -3107,28 +4209,26 @@
       return String(str || '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
 
-    function updateWeOffButton(activeLive) {
-      if (!weOffBtn) return;
-      weOffBtn.textContent = activeLive ? '停止动态壁纸' : '静态模式';
-      weOffBtn.style.background = activeLive ? 'rgba(239, 68, 68, 0.16)' : 'rgba(255,255,255,0.08)';
-      weOffBtn.style.borderColor = activeLive ? 'rgba(239, 68, 68, 0.4)' : 'rgba(255,255,255,0.16)';
-      weOffBtn.style.color = activeLive ? '#fca5a5' : '#d4d4d8';
+    function weMatchesCategory(item, category) {
+      switch (category) {
+        case 'local': return isLocalVideo(item.id);
+        case 'video': return item.type === 'video';
+        case 'scene': return item.category === 'scene' || item.category === 'scene-video';
+        case 'web': return item.type === 'web';
+        default: return true;
+      }
     }
 
     function updateCatPillCounts() {
-      const nAll = weAllItems.length;
-      const nVid = weAllItems.filter(x => x.type === 'video').length;
-      const nScene = weAllItems.filter(x => x.category === 'scene').length;
-      const nWeb = weAllItems.filter(x => x.type === 'web').length;
-      const labels = { all: `全部 (${nAll})`, video: `视频 60fps (${nVid})`, scene: `场景 4K (${nScene})`, web: `网页 (${nWeb})` };
+      const labels = { all: '全部', local: '本地', video: '视频', scene: '场景', web: '网页' };
+      weCats.hidden = weQuery.hidden = !weAllItems.length;
       weCatPills.forEach(p => {
         const c = p.dataset.cat;
-        if (labels[c]) p.textContent = labels[c];
-        const isSel = c === weActiveCat;
-        p.style.border = isSel ? '1px solid #f4f4f5' : '1px solid rgba(255,255,255,0.14)';
-        p.style.background = isSel ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.05)';
-        p.style.color = isSel ? '#ffffff' : '#d4d4d8';
-        p.style.fontWeight = isSel ? '600' : '400';
+        const count = weAllItems.filter(item => weMatchesCategory(item, c)).length;
+        const selected = c === weActiveCat;
+        p.textContent = `${labels[c]} ${count}`;
+        p.hidden = !count && !selected;
+        p.setAttribute('aria-pressed', String(selected));
       });
     }
 
@@ -3145,206 +4245,398 @@
     }
 
     function renderWeCards(filterText) {
-      if (!weGrid) return;
-      const curLive = getState().liveWp;
+      if (!weGrid || !currentPanel()) return;
+      cancelLater(weSearchTimer);
+      window.__AGY_WE_CARD_OBSERVER__?.disconnect();
+      window.__AGY_WE_CARD_OBSERVER__ = null;
+      weCards.clear();
+      weRendered = 0;
+      weGrid.replaceChildren();
       const q = String(filterText || '').trim().toLowerCase();
-      let list = weAllItems.filter(it => {
-        if (weActiveCat === 'video' && it.type !== 'video') return false;
-        if (weActiveCat === 'scene' && it.category !== 'scene') return false;
-        if (weActiveCat === 'web' && it.type !== 'web') return false;
-        if (q && !it.title.toLowerCase().includes(q) && !it.id.includes(q) && !String(it.category || it.type).includes(q)) return false;
-        return true;
+      weResults = weAllItems.filter(item => weMatchesCategory(item, weActiveCat) &&
+        (!q || [item.title, item.id, weSourceLabel(item)].some(value => value.toLowerCase().includes(q))));
+
+      weResults.sort((a, b) => {
+        if (weSort.value === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+        return Number(isLocalVideo(b.id)) - Number(isLocalVideo(a.id)) || (b.mtimeMs || 0) - (a.mtimeMs || 0);
       });
 
-      const sortMode = weSort ? weSort.value : 'newest';
-      list = list.slice().sort((a, b) => {
-        if (sortMode === 'title') return a.title.localeCompare(b.title);
-        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
-      });
-
-      if (!list.length) {
-        weGrid.innerHTML = `<div style="grid-column: 1 / -1; padding: 32px; font-size: 13px; color: #a1a1aa; border: 1px dashed rgba(255,255,255,0.14); border-radius: 12px; text-align: center;">当前分类下没有匹配的壁纸。</div>`;
+      if (!weResults.length) {
+        const filtered = weAllItems.length > 0;
+        const title = filtered ? '没有符合条件的壁纸' :
+          weListLoading ? '正在读取壁纸库…' : weListIssue ? '暂时无法读取壁纸库' : '壁纸库为空';
+        weGrid.innerHTML = `
+          <div class="we-empty" role="status">
+            <strong>${title}</strong>
+            ${filtered ? '<button id="agy-we-clear-btn" class="we-button" type="button">清除筛选</button>' :
+              weListLoading ? '' : `<p class="we-message">${weListIssue || '可以导入 MP4 或 WebM 视频。'}</p>`}
+          </div>`;
         return;
       }
-      const codexCache = (typeof window !== 'undefined' && window.__AGY_CODEX_MEDIA_CACHE__) ? window.__AGY_CODEX_MEDIA_CACHE__ : null;
-      weGrid.innerHTML = list.map(it => {
-        const isSel = Boolean(curLive && curLive.id === it.id);
-        const prevCacheKey = it.previewFile ? `${it.id}|${it.previewFile}` : '';
-        const prevUrl = it.previewFile
-          ? (IS_CODEX ? ((codexCache && codexCache[prevCacheKey]) || '') : buildMediaUrl(it.id, it.previewFile))
-          : '';
-        let badgeText = '视频';
-        let badgeBg = 'rgba(56, 189, 248, 0.32)';
-        let badgeColor = '#7dd3fc';
-        if (it.category === 'scene-video') {
-          badgeText = '场景 60FPS';
-          badgeBg = 'rgba(16, 185, 129, 0.34)';
-          badgeColor = '#6ee7b7';
-        } else if (it.category === 'scene') {
-          badgeText = '场景 4K';
-          badgeBg = 'rgba(245, 158, 11, 0.32)';
-          badgeColor = '#fcd34d';
-        } else if (it.type === 'web') {
-          badgeText = '网页';
-          badgeBg = 'rgba(168, 85, 247, 0.32)';
-          badgeColor = '#d8b4fe';
-        }
-        return `
-          <div class="agy-we-card" data-we-id="${escapeHtml(it.id)}" style="border-radius: 11px; border: ${isSel ? '2px solid #fbbf24' : '1px solid rgba(255, 255, 255, 0.12)'}; background: rgba(14, 12, 12, 0.88); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; box-shadow: ${isSel ? '0 0 16px rgba(251, 191, 36, 0.35)' : '0 4px 12px rgba(0,0,0,0.35)'}; transition: transform 0.14s ease, border-color 0.15s ease;">
-            <div class="agy-we-card-thumb" data-we-id="${escapeHtml(it.id)}" data-we-prev="${escapeHtml(it.previewFile || '')}" style="height: 124px; width: 100%; position: relative; background: #141418 ${prevUrl ? `url('${prevUrl}') center/cover no-repeat` : ''};">
-              <div style="position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.05) 0%, rgba(10,10,14,0.78) 100%);"></div>
-              <span style="position: absolute; top: 7px; left: 7px; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; padding: 2px 7px; border-radius: 9999px; background: ${badgeBg}; color: ${badgeColor}; border: 1px solid rgba(255,255,255,0.16); backdrop-filter: none;">${badgeText}</span>
-              <div class="agy-we-check-slot" style="position: absolute; top: 7px; right: 7px;">${isSel ? CHECK_SVG : ''}</div>
-            </div>
-            <div style="padding: 9px 11px; font-size: 12.5px; font-weight: 500; color: #f4f4f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
-          </div>
-        `;
-      }).join('');
-
-      weGrid.querySelectorAll('.agy-we-card').forEach(card => {
-        card.addEventListener('click', () => {
-          const id = card.dataset.weId;
-          const item = weAllItems.find(x => x.id === id);
-          if (!item) return;
-          applyTheme({ liveWp: item, wpEnabled: true });
-          updateWeOffButton(item);
-          if (wpToggle) wpToggle.checked = true;
-          renderWeCards(weSearch ? weSearch.value : '');
-          renderWeInspector();
-        });
-      });
-
-      if (IS_CODEX) {
-        if (window.__AGY_WE_CARD_OBSERVER__) {
-          try { window.__AGY_WE_CARD_OBSERVER__.disconnect(); } catch (e) {}
-        }
-        const loadThumb = (el) => {
-          const id = el.dataset.weId;
-          const prevFile = el.dataset.wePrev;
-          if (!id || !prevFile || el.dataset.weLoaded === '1') return;
-          el.dataset.weLoaded = '1';
-          resolveCodexMediaUrl(id, prevFile, (dataUrl) => {
-            if (!dataUrl || !el.isConnected) return;
-            el.style.background = `#141418 url('${dataUrl}') center/cover no-repeat`;
-          });
-        };
-        if (typeof IntersectionObserver !== 'undefined') {
-          const obs = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-              if (entry.isIntersecting) {
-                obs.unobserve(entry.target);
-                loadThumb(entry.target);
-              }
-            });
-          }, { root: weGrid.parentElement || null, rootMargin: '180px' });
-          window.__AGY_WE_CARD_OBSERVER__ = obs;
-          weGrid.querySelectorAll('.agy-we-card-thumb').forEach(el => {
-            if (el.dataset.wePrev && (!codexCache || !codexCache[`${el.dataset.weId}|${el.dataset.wePrev}`])) {
-              obs.observe(el);
-            }
-          });
-        } else {
-          weGrid.querySelectorAll('.agy-we-card-thumb').forEach(loadThumb);
-        }
+      if (typeof IntersectionObserver !== 'undefined') {
+        const observer = new IntersectionObserver(entries => {
+          if (!currentPanel() || window.__AGY_WE_CARD_OBSERVER__ !== observer) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            observer.unobserve(entry.target);
+            loadWeThumb(entry.target);
+          }
+        }, { root: container, rootMargin: '140px' });
+        window.__AGY_WE_CARD_OBSERVER__ = observer;
       }
-      renderWeInspector();
+      appendWeCards();
     }
 
-    if (weOffBtn) {
-      weOffBtn.addEventListener('click', () => {
-        applyTheme({ liveWp: null });
-        updateWeOffButton(null);
-        renderWeCards(weSearch ? weSearch.value : '');
-      });
+    function weCardMarkup(it) {
+      const live = getState().liveWp;
+      const local = isLocalVideo(it.id);
+      const hasPreview = local || it.previewFile || (live?.id === it.id && localVideoPoster(live));
+      return `
+        <div class="we-card-shell">
+          <button type="button" class="agy-we-card" data-we-id="${escapeHtml(it.id)}" title="${escapeHtml(it.title)}">
+            <span class="agy-we-card-thumb">
+              <span class="we-thumb-symbol" aria-hidden="true">${it.type === 'video' ? '▷' : '▧'}</span>
+              ${hasPreview ? '<img alt="" class="agy-we-thumb-image" loading="lazy" decoding="async">' : ''}
+              <span class="agy-we-check-slot" aria-hidden="true"></span>
+            </span>
+            <span class="we-card-title">${escapeHtml(it.title)}</span>
+          </button>
+          <div class="we-card-footer">
+            <span class="we-meta">${weSourceLabel(it)}</span>
+            ${local ? `<button type="button" class="we-button we-delete-video" data-delete-we-id="${escapeHtml(it.id)}"
+              aria-label="删除 ${escapeHtml(it.title)}" ${weDeletingIds.has(it.id) ? 'disabled' : ''}>删除</button>` : ''}
+          </div>
+        </div>`;
     }
+
+    function useSavedCover(id, previewFile) {
+      const live = getState().liveWp;
+      if (live?.id !== id || (live.previewFile === previewFile && !live.posterData)) return;
+      const updated = { ...live, previewFile };
+      delete updated.posterData;
+      applyTheme({ liveWp: updated });
+    }
+
+    function queueWeCover(id) {
+      const item = weItemsById.get(id);
+      const capture = window.__AGY_WORKSHOP__?.makeLocalCover;
+      if (!capture || !isLocalVideo(id) || !item || item.previewFile || weCoverJobs.has(id)) return;
+      weCoverJobs.add(id);
+      const current = () => currentPanel() && !weCoverIntake.signal.aborted && weItemsById.has(id) && !weDeletingIds.has(id);
+      weCoverQueue = weCoverQueue.then(async () => {
+        if (!current() || weItemsById.get(id).previewFile) return;
+        const source = buildMediaUrl(id, item.relFile);
+        if (!source) return;
+        const cover = await capture(source, weCoverIntake.signal);
+        if (!cover || !current()) return;
+        const result = await agyFetchJson('/api/theme/import/cover', { id, cover });
+        if (!result?.ok || result.previewFile !== 'cover.webp' || !current()) return;
+        const updated = { ...weItemsById.get(id), previewFile: result.previewFile };
+        delete updated.posterData;
+        const index = weLocalItems.findIndex(entry => entry.id === id);
+        if (index !== -1) weLocalItems[index] = updated;
+        weItemsById.set(id, updated);
+        const img = weCards.get(id)?.querySelector('.agy-we-thumb-image');
+        if (img) {
+          img.hidden = false;
+          img.src = wePreviewUrl(updated);
+        }
+        useSavedCover(id, updated.previewFile);
+        if (getState().liveWp?.id === id) renderWeOverview();
+      }).catch(() => {}).finally(() => weCoverJobs.delete(id));
+    }
+
+    function loadWeThumb(img) {
+      const id = img.closest('.agy-we-card')?.dataset.weId;
+      const item = weItemsById.get(id);
+      if (!item || !currentPanel() || !img.isConnected) return;
+      const live = getState().liveWp;
+      const url = wePreviewUrl(item) || (live?.id === id && localVideoPoster(live));
+      if (url) img.src = url;
+      queueWeCover(id);
+    }
+
+    function setWeCardSelected(card, selected) {
+      if (!card) return;
+      card.setAttribute('aria-pressed', String(selected));
+      card.querySelector('.agy-we-check-slot').textContent = selected ? '使用中' : '';
+    }
+
+    function appendWeCards() {
+      const batch = weResults.slice(weRendered, weRendered + 24);
+      const more = weGrid.querySelector('.agy-we-more');
+      const template = document.createElement('template');
+      template.innerHTML = batch.map(weCardMarkup).join('');
+      const cards = Array.from(template.content.querySelectorAll('.agy-we-card'));
+      weGrid.insertBefore(template.content, more);
+      const { liveWp, wpEnabled } = getState();
+      for (const card of cards) {
+        const id = card.dataset.weId;
+        weCards.set(id, card);
+        setWeCardSelected(card, wpEnabled && liveWp?.id === id);
+        const image = card.querySelector('.agy-we-thumb-image');
+        if (!image) continue;
+        image.addEventListener('error', () => { image.hidden = true; });
+        if (window.__AGY_WE_CARD_OBSERVER__) window.__AGY_WE_CARD_OBSERVER__.observe(image);
+        else loadWeThumb(image);
+      }
+      weRendered += batch.length;
+      if (weRendered >= weResults.length) more?.remove();
+      else if (!more) weGrid.insertAdjacentHTML('beforeend', '<button class="agy-we-more we-button" type="button">加载更多壁纸</button>');
+    }
+
+    function syncWeSelection(previousId) {
+      if (!currentPanel()) return;
+      const { liveWp: live, wpEnabled } = getState();
+      if (previousId !== live?.id) setWeCardSelected(weCards.get(previousId), false);
+      setWeCardSelected(weCards.get(live?.id), wpEnabled);
+      renderWeOverview();
+      renderWeInspector();
+      if (weListRequested && previousId !== live?.id && isLocalVideo(live?.id) && !weItemsById.has(live.id)) {
+        loadWeList();
+      }
+    }
+
+    function showDeleteStatus(message) {
+      weDeleteStatus.textContent = message;
+      weDeleteStatus.hidden = !message;
+    }
+
+    async function deleteWeVideo(id) {
+      if (!currentPanel() || !isLocalVideo(id) || !weItemsById.has(id) || weDeletingIds.has(id)) return;
+      weDeletingIds.add(id);
+      const button = () => weCards.get(id)?.parentElement?.querySelector('.we-delete-video');
+      if (button()) button().disabled = true;
+      const selected = getState().liveWp;
+      const wasActive = selected?.id === id;
+      if (wasActive) applyTheme({ liveWp: null });
+      showDeleteStatus('正在删除本地副本…');
+      let result;
+      try {
+        result = await agyFetchJson('/api/theme/import/delete', { id });
+        if (!result?.ok) throw new Error('Delete failed');
+      } catch {
+        if (wasActive && !stopped && !getState().liveWp) applyTheme({ liveWp: selected });
+        if (currentPanel()) showDeleteStatus('删除失败，请刷新后重试。');
+        return;
+      } finally {
+        weDeletingIds.delete(id);
+        if (button()) button().disabled = false;
+      }
+      if (stopped) return;
+      const { liveWp, workshop } = getState();
+      applyTheme({
+        ...(liveWp?.id === id ? { liveWp: null } : {}),
+        workshop: {
+          ...workshop,
+          recent: workshop.recent.filter(value => value !== id),
+          favorites: workshop.favorites.filter(value => value !== id),
+          profiles: workshop.profiles.map(profile => profile?.videoId === id ? { ...profile, videoId: undefined } : profile)
+        }
+      });
+      if (!currentPanel()) return;
+      weDeletedIds.add(id);
+      weLocalItems = weLocalItems.filter(item => item.id !== id);
+      weAllItems = weAllItems.filter(item => item.id !== id);
+      weItemsById.delete(id);
+      updateCatPillCounts();
+      renderWeCards(weSearch.value);
+      workshopPanel?.refreshMedia();
+      showDeleteStatus(result.cleanupPending ? '已移出壁纸库，主题引擎下次启动时会重试清理占用中的文件。' : '已删除本地视频副本。');
+    }
+
+    weDeleteDialog.addEventListener('close', () => {
+      const id = weDeleteItem;
+      weDeleteItem = null;
+      if (weDeleteDialog.returnValue === 'delete') void deleteWeVideo(id);
+    });
+
+    weGrid?.addEventListener('click', event => {
+      if (event.target.closest('.agy-we-more')) { appendWeCards(); return; }
+      if (event.target.closest('#agy-we-clear-btn')) {
+        weSearch.value = '';
+        weActiveCat = 'all';
+        updateCatPillCounts();
+        renderWeCards('');
+        weSearch.focus();
+        return;
+      }
+      const deleteId = event.target.closest('.we-delete-video')?.dataset.deleteWeId;
+      if (deleteId) {
+        const item = weItemsById.get(deleteId);
+        if (isLocalVideo(deleteId) && item && !weDeletingIds.has(deleteId)) {
+          weDeleteItem = deleteId;
+          weDeleteDialog.returnValue = '';
+          weDeleteDialog.querySelector('#agy-we-delete-name').textContent = item.title;
+          weDeleteDialog.querySelector('#agy-we-delete-copy').textContent = getState().liveWp?.id === deleteId
+            ? '将删除主题工坊保存的视频副本，并切回静态壁纸。'
+            : '将删除主题工坊保存的视频副本。';
+          weDeleteDialog.showModal();
+        }
+        return;
+      }
+      const id = event.target.closest('.agy-we-card')?.dataset.weId;
+      const item = weItemsById.get(id);
+      if (!item || weDeletingIds.has(id)) return;
+      const previous = getState().liveWp;
+      if (previous?.id !== id || !getState().wpEnabled) {
+        const next = previous?.id === id ? previous : item;
+        if (isLocalVideo(id) && workshopPanel) workshopPanel.useLocalVideo(next);
+        else applyTheme({ liveWp: next, wpEnabled: true });
+      }
+    });
+
+    weOffBtn.addEventListener('click', () => applyTheme({ liveWp: null }));
+    weNowImage.addEventListener('error', () => { weNowImage.hidden = true; });
+    container.querySelector('#agy-we-import-btn').addEventListener('click', () => weImportInput.click());
     if (weSearch) {
-      weSearch.addEventListener('input', () => renderWeCards(weSearch.value));
+      weSearch.addEventListener('input', () => {
+        cancelLater(weSearchTimer);
+        weSearchTimer = later(() => renderWeCards(weSearch.value), 150);
+      });
     }
 
     const mediaBase = window.__AGY_MEDIA_BASE__ || '';
-    function loadWeList(force = false) {
-      if (!mediaBase || !weGrid) {
-        if (weStatus) weStatus.textContent = '请重启主题守护进程以启用本地动态壁纸服务。';
+    async function readWeItems(route) {
+      const data = await agyFetchJson(route);
+      if (data?.ok === false || !Array.isArray(data?.items)) throw new Error('Invalid wallpaper list');
+      return data.items.filter(it => typeof it?.id === 'string' && typeof it.title === 'string');
+    }
+
+    async function loadWeList(force = false) {
+      weListRequested = true;
+      const requestVersion = ++weListVersion;
+      if (!mediaBase) {
+        weListIssue = '壁纸服务尚未连接。';
+        updateCatPillCounts();
+        renderWeCards(weSearch.value);
         return;
       }
-      if (weStatus) weStatus.textContent = '正在扫描壁纸目录...';
-      agyFetchJson(`/api/we/list?${force ? 'refresh=1&' : ''}_t=${Date.now()}`)
-        .then(data => {
-          weAllItems = Array.isArray(data.items) ? data.items : [];
-          updateCatPillCounts();
-          if (weStatus) {
-            weStatus.textContent = weAllItems.length
-              ? `已就绪 ${weAllItems.length} 个动态壁纸`
-              : (data.workshopDir ? '壁纸目录下未找到可用项目。' : '未检测到壁纸目录。');
-          }
-          renderWeCards(weSearch ? weSearch.value : '');
-        })
-        .catch(() => {
-          if (weStatus) weStatus.textContent = '无法连接本地动态壁纸服务。';
+      weListLoading = true;
+      weRefreshBtn.disabled = true;
+      weGrid.setAttribute('aria-busy', 'true');
+      weStatus.hidden = true;
+      if (!weAllItems.length) {
+        updateCatPillCounts();
+        renderWeCards(weSearch.value);
+      }
+      const [workshop, local] = await Promise.allSettled([
+        readWeItems(`/api/we/list?${force ? 'refresh=1&' : ''}_t=${Date.now()}`),
+        readWeItems('/api/theme/import/list')
+      ]);
+      if (!currentPanel() || requestVersion !== weListVersion) return;
+      if (workshop.status === 'fulfilled') weWorkshopItems = workshop.value;
+      if (local.status === 'fulfilled') {
+        const live = getState().liveWp;
+        weLocalItems = local.value.filter(item => isLocalVideo(item.id) && item.type === 'video' && !weDeletedIds.has(item.id)).map(item => {
+          if (item.previewFile) return item;
+          const previousCover = weItemsById.get(item.id)?.previewFile;
+          if (previousCover) return { ...item, previewFile: previousCover };
+          const posterData = (live?.id === item.id && localVideoPoster(live)) || localVideoPoster(weItemsById.get(item.id));
+          return posterData ? { ...item, posterData } : item;
         });
+        workshopPanel?.setLocalVideos(weLocalItems);
+      }
+      weItemsById = new Map([...weWorkshopItems, ...weLocalItems].map(item => [item.id, item]));
+      weAllItems = [...weItemsById.values()];
+      const failedSources = [];
+      if (local.status === 'rejected') failedSources.push('本地视频');
+      if (workshop.status === 'rejected') failedSources.push('创意工坊');
+      weListIssue = failedSources.length ? failedSources.join('和') + '暂时无法读取，请刷新重试。' : '';
+      weListLoading = false;
+      weRefreshBtn.disabled = false;
+      weGrid.removeAttribute('aria-busy');
+      weStatus.textContent = weListIssue;
+      weStatus.hidden = !weListIssue || !weAllItems.length;
+      const live = getState().liveWp;
+      const localCover = isLocalVideo(live?.id) && weItemsById.get(live.id)?.previewFile;
+      if (localCover) useSavedCover(live.id, localCover);
+      else queueWeCover(live?.id);
+      updateCatPillCounts();
+      renderWeCards(weSearch.value);
+      renderWeOverview();
+      renderWeInspector();
     }
     if (weRefreshBtn) {
       weRefreshBtn.addEventListener('click', () => loadWeList(true));
     }
-    loadWeList(false);
 
-    container.querySelectorAll('.agy-preset-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const name = card.dataset.name;
-        applyTheme({ themeName: name, bubbleName: name, customWp: '', liveWp: null });
-        updateWeOffButton(null);
-        renderWeCards(weSearch ? weSearch.value : '');
+    function syncStudioChoices(appearance) {
+      const controls = [
+        ['.agy-preset-card', 'name', appearance.themeName],
+        ['.agy-bubble-card', 'name', appearance.bubbleName],
+        ['.agy-input-card', 'style', appearance.inputStyle]
+      ];
+      for (const [selector, key, value] of controls) {
+        for (const card of container.querySelectorAll(selector)) {
+          const selected = card.dataset[key] === value;
+          card.setAttribute('aria-pressed', String(selected));
+          const slot = card.querySelector('.agy-card-check-slot');
+          if (slot) slot.innerHTML = selected ? CHECK_SVG : '';
+        }
+      }
+      updateInputPreviews(appearance.bubbleName);
+    }
 
-        container.querySelectorAll('.agy-preset-card').forEach(c => {
-          const isSel = c.dataset.name === name;
-          c.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-          const slot = c.querySelector('.agy-card-check-slot');
-          if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-        });
-
-        container.querySelectorAll('.agy-bubble-card').forEach(b => {
-          const isSel = b.dataset.name === name;
-          b.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-          b.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
-          const slot = b.querySelector('.agy-card-check-slot');
-          if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-        });
-
-        updateInputPreviews(name);
-      });
+    for (const card of container.querySelectorAll('.agy-preset-card')) {
+      card.onclick = () => applyTheme({ themeName: card.dataset.name, bubbleName: card.dataset.name, palette: null });
+    }
+    for (const card of container.querySelectorAll('.agy-bubble-card')) {
+      card.onclick = () => applyTheme({ bubbleName: card.dataset.name });
+    }
+    for (const card of container.querySelectorAll('.agy-input-card')) {
+      card.onclick = () => applyTheme({ inputStyle: card.dataset.style });
+    }
+    const workshopPanel = window.__AGY_WORKSHOP__?.mount(container, {
+      getState, getMediaError: () => mediaError,
+      apply: applyTheme,
+      preserveStaticImages: true,
+      videoImport: {
+        input: weImportInput,
+        status: container.querySelector('#agy-we-import-status'),
+        progress: container.querySelector('#agy-we-import-progress')
+      },
+      imageImport: {
+        input: staticFile,
+        drop: container.querySelector('#agy-sw-preview'),
+        status: container.querySelector('#agy-sw-status'),
+        progress: container.querySelector('#agy-sw-progress'),
+        apply: useStaticWallpaper
+      },
+      previewTypography: preview => {
+        if (!stopped && !nativePreview) syncTypography(preview);
+      },
+      request: agyFetchJson,
+      setNativePreview, isNativePreview
     });
-
-    container.querySelectorAll('.agy-bubble-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const name = card.dataset.name;
-        applyTheme({ bubbleName: name });
-
-        container.querySelectorAll('.agy-bubble-card').forEach(b => {
-          const isSel = b.dataset.name === name;
-          b.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-          b.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
-          const slot = b.querySelector('.agy-card-check-slot');
-          if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-        });
-
-        updateInputPreviews(name);
-      });
-    });
-
-    container.querySelectorAll('.agy-input-card').forEach(card => {
-      card.addEventListener('click', () => {
-        const styleKey = card.dataset.style;
-        applyTheme({ inputStyle: styleKey });
-
-        container.querySelectorAll('.agy-input-card').forEach(c => {
-          const isSel = c.dataset.style === styleKey;
-          c.style.border = isSel ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)';
-          c.style.background = isSel ? 'rgba(42, 34, 30, 0.68)' : 'rgba(14, 12, 12, 0.78)';
-          const slot = c.querySelector('.agy-card-check-slot');
-          if (slot) slot.innerHTML = isSel ? CHECK_SVG : '';
-        });
-      });
-    });
+    syncThemePanels = (current, previous) => {
+      const playbackChanged = current.liveWp?.id !== previous.liveWp?.id || current.wpEnabled !== previous.wpEnabled ||
+        current.performanceMode !== previous.performanceMode;
+      if (playbackChanged) syncWeSelection(previous.liveWp?.id);
+      if (current.dimming !== previous.dimming) setDimmingControls(current.dimming);
+      if (current.performanceMode !== previous.performanceMode) workshopPanel?.syncControls();
+      if (current.themeName !== previous.themeName || current.bubbleName !== previous.bubbleName ||
+        current.inputStyle !== previous.inputStyle) syncStudioChoices(current);
+      if (viewStatic.style.display !== 'none' && (playbackChanged || current.customWp !== previous.customWp ||
+        current.staticWallpaper?.id !== previous.staticWallpaper?.id || current.staticLayout !== previous.staticLayout ||
+        current.staticPosition !== previous.staticPosition || current.staticScale !== previous.staticScale ||
+        current.staticPlaylist !== previous.staticPlaylist || current.staticFavorites.join('\n') !== previous.staticFavorites.join('\n') ||
+        current.staticInterval !== previous.staticInterval || current.staticOrder !== previous.staticOrder ||
+        current.wallpaperTheme !== previous.wallpaperTheme || current.themeName !== previous.themeName)) renderStaticWallpaper();
+    };
+    setMediaError(mediaError);
+    disposePanel = commitControls => {
+      syncThemePanels = null;
+      staticObserver?.disconnect?.();
+      weCoverIntake.abort();
+      if (weDeleteDialog.open) weDeleteDialog.close('cancel');
+      if (commitControls) commitSliders();
+      cancelLater(weSearchTimer);
+      window.__AGY_WE_CARD_OBSERVER__?.disconnect();
+      window.__AGY_WE_CARD_OBSERVER__ = null;
+      workshopPanel?.dispose(commitControls);
+    };
+    switchModalTab('studio');
   }
 
   function injectMainSidebarButton() {
@@ -3369,15 +4661,18 @@
 
     const splitLeft = document.querySelector('[data-testid="sidebar-split"]')?.firstElementChild;
     const candidates = [splitLeft, ...Array.from(document.querySelectorAll('.bg-sidebar'))].filter(Boolean);
-    let customSpan = null;
-    for (const root of candidates) {
-      const spans = Array.from(root.querySelectorAll('span'));
-      customSpan = spans.find(s => s.textContent?.trim() === 'Customizations');
-      if (customSpan) break;
+    // In 2.40 the Plugins link shares a horizontal row with its actions.
+    const nav = document.querySelector('[data-testid="sidebar-navigation-items"]');
+    let row = nav && Array.from(nav.children).find(el =>
+      el.matches('[data-testid="plugins-button"]') || el.querySelector('[data-testid="plugins-button"]'));
+    if (!row) {
+      for (const root of candidates) {
+        const label = Array.from(root.querySelectorAll('span')).find(s => s.textContent?.trim() === 'Customizations');
+        if (!label) continue;
+        row = label.closest('a, button, div[role="button"], .group\\/headerbtn') || label.parentElement;
+        break;
+      }
     }
-    if (!customSpan) return;
-
-    const row = customSpan.closest('a, button, div[role="button"], .group\\/headerbtn') || customSpan.parentElement;
     if (!row || !row.parentNode) return;
 
     const btn = document.createElement('button');
@@ -3447,8 +4742,11 @@
   }
 
   function syncShellMetrics() {
+    if (stopped || nativePreview) return;
     const shell = ensureCodexShell() || document.querySelector('.agy-shell');
     if (!shell) return;
+    const pixelSource = nativeWallpaperImage?.getAttribute('src');
+    if (pixelSource) syncNativeWallpaperSize(shell, pixelSource);
     const split = shell.querySelector('[data-testid="sidebar-split"]');
     const sidebarPane = IS_CODEX ? shell.querySelector('aside.app-shell-left-panel') : (split ? split.firstElementChild : null);
     const titleBar = IS_CODEX ? shell.querySelector('div.h-toolbar-sm') : shell.querySelector('[class*="@container/titlebar"]');
@@ -3513,6 +4811,11 @@
   function hookShellMetrics() {
     const shell = document.querySelector('.agy-shell');
     if (!shell) return;
+    if (metricsShell !== shell) {
+      window.__AGY_SHELL_RO__?.disconnect();
+      window.__AGY_SHELL_RO__ = null;
+      metricsShell = shell;
+    }
     let needsMeasure = false;
     if (!shell.dataset.agyTboMounted) {
       shell.dataset.agyTboMounted = '1';
@@ -3541,20 +4844,24 @@
   }
 
   function tick() {
+    if (stopped) return;
     ensureCodexShell();
     injectMainSidebarButton();
     injectSettingsModalButton();
+    if (nativePreview) return;
+    const shell = document.querySelector('.agy-shell');
+    if (shell && shell !== styledShell) applyTheme();
     hookSidebarScroll();
     hookShellMetrics();
     const st = getState();
-    if (st.wpEnabled && st.liveWp && st.liveWp.id && !document.getElementById('agy-live-wp-layer')) {
+    if (st.wpEnabled && st.performanceMode !== 'static' && st.liveWp?.id && !document.getElementById('agy-live-wp-layer') && buildMediaUrl(st.liveWp.id, st.liveWp.relFile)) {
       applyTheme();
     }
   }
 
   function scheduleTick() {
-    if (window.__AGY_TICK_TIMER__) return;
-    window.__AGY_TICK_TIMER__ = setTimeout(() => {
+    if (stopped || window.__AGY_TICK_TIMER__) return;
+    window.__AGY_TICK_TIMER__ = later(() => {
       window.__AGY_TICK_TIMER__ = 0;
       tick();
     }, 180);
@@ -3566,7 +4873,7 @@
     window.__AGY_TICK_RAF__ = 0;
   }
   if (window.__AGY_TICK_TIMER__) {
-    clearTimeout(window.__AGY_TICK_TIMER__);
+    cancelLater(window.__AGY_TICK_TIMER__);
     window.__AGY_TICK_TIMER__ = 0;
   }
   if (window.__AGY_SHELL_RO__) {
@@ -3576,28 +4883,44 @@
   if (window.__AGY_SCROLL_AC__) {
     try { window.__AGY_SCROLL_AC__.abort(); } catch (e) {}
   }
-  window.__AGY_SCROLL_AC__ = new AbortController();
+  window.__AGY_SCROLL_AC__ = listeners;
+  window.__AGY_WORKSHOP__?.attachWallpaperDrop?.({
+    getState, request: agyFetchJson, preserveStaticImages: true,
+    apply(patch) {
+      applyTheme(patch);
+      if (nativePreview) setNativePreview(false);
+    }
+  }, listeners.signal);
   window.addEventListener('keydown', (e) => {
     if (e.altKey && e.shiftKey && String(e.key).toLowerCase() === 't') {
       e.preventDefault();
       const bd = document.getElementById('agy-custom-theme-modal-backdrop');
-      if (bd && bd.style.display !== 'none') bd.style.display = 'none';
+      if (bd && bd.style.display !== 'none') bd.querySelector('#agy-theme-modal-close-btn')?.click();
       else window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
     }
   }, { signal: window.__AGY_SCROLL_AC__.signal });
   window.addEventListener('load', () => scheduleTitleBarSync(), { signal: window.__AGY_SCROLL_AC__.signal });
   function syncVideoPlaybackState() {
     const st = getState();
-    const shouldPause = document.hidden || (st.livePauseBlur && !document.hasFocus());
+    const shouldPause = playbackPaused();
+    if (activeMedia && st.liveWp?.type === 'web') {
+      const frame = activeMedia.querySelector('iframe');
+      if ((shouldPause && frame) || (!shouldPause && !frame && !mediaError)) {
+        releaseMedia();
+        applyTheme();
+      }
+      return;
+    }
     if (window.__AGY_SCENE_ENGINE__) {
       if (shouldPause) window.__AGY_SCENE_ENGINE__.pause();
       else window.__AGY_SCENE_ENGINE__.resume();
     }
     const vid = document.getElementById('agy-live-wp-video');
     if (!vid) return;
+    activeMedia?.syncVideoLoadTimeout?.();
     if (shouldPause && !vid.paused) {
       try { vid.pause(); } catch (e) {}
-    } else if (!shouldPause && vid.paused) {
+    } else if (!shouldPause && vid.paused && vid.getAttribute('src')) {
       const p = vid.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
@@ -3611,6 +4934,10 @@
   }, { signal: window.__AGY_SCROLL_AC__.signal });
   document.addEventListener('visibilitychange', () => {
     syncVideoPlaybackState();
+    if (!document.hidden && rotationDue && staticRotationKey) {
+      rotationDue = false;
+      scheduleStaticRotation(staticRotationKey, 0);
+    }
     if (!document.hidden) syncTitleBarOverlay();
   }, { signal: window.__AGY_SCROLL_AC__.signal });
   document.querySelectorAll('[data-agy-scroll-bound]').forEach(el => delete el.dataset.agyScrollBound);
@@ -3635,7 +4962,7 @@
     attributeFilter: ['data-has-browser-hole', 'data-browser-hole']
   });
   tick();
-  if (wasModalOpen) {
+  if (wasModalOpen || reopenPanel) {
     openCustomThemeModal();
   }
 
