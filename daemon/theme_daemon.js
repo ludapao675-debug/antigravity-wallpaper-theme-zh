@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {execFile} = require('node:child_process');
+const {execFile,execFileSync} = require('node:child_process');
 const {attach} = require('./attachment');
 const {createCatalog} = require('./catalog');
 const {createDesktopDiscovery,profileDirectory} = require('./desktop');
@@ -390,15 +390,30 @@ function createDaemon({
     return {start,stop,closed};
 }
 
+function isReusedWindowsPid(pid, writtenAt) {
+    if (process.platform !== 'win32') return false;
+    try {
+        // Windows 会复用进程号。锁写入后才启动的进程不可能是原持有者。
+        const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const started = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+            '([DateTimeOffset](Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()'
+        ], {windowsHide:true, encoding:'utf8', timeout:5000, stdio:['ignore','pipe','ignore']});
+        return Number(started.trim()) > writtenAt + 1000;
+    } catch {
+        return false;
+    }
+}
+
 function acquireLock() {
     try {fs.writeFileSync(PID_FILE,String(process.pid),{flag:'wx'});}
     catch (e) {
         if (e.code!=='EEXIST') throw e;
         const pid=Number(fs.readFileSync(PID_FILE,'utf8'));
         if (!Number.isSafeInteger(pid) || pid<1) return false;
-        try {process.kill(pid,0);return false;}
+        const writtenAt=fs.statSync(PID_FILE).mtimeMs;
+        try {process.kill(pid,0);if (!isReusedWindowsPid(pid,writtenAt)) return false;}
         catch (error) {if(error.code!=='ESRCH') return false;}
-        if (Number(fs.readFileSync(PID_FILE,'utf8'))!==pid) return false;
+        if (fs.statSync(PID_FILE).mtimeMs!==writtenAt || Number(fs.readFileSync(PID_FILE,'utf8'))!==pid) return false;
         fs.unlinkSync(PID_FILE);
         try {fs.writeFileSync(PID_FILE,String(process.pid),{flag:'wx'});}
         catch (error) {if(error.code==='EEXIST') return false;throw error;}

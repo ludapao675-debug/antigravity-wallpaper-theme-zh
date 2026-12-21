@@ -206,3 +206,39 @@ test('attach authorization checks pinned frontend origin, main route and debugge
     assert.equal(trustedTarget(target,51111,new Set()),false);
     assert.equal(trustedTarget({...target,webSocketDebuggerUrl:'ws://127.0.0.1:51112/devtools/page/ABC'},51111,new Set([url])),false);
 });
+
+test('Windows distinguishes a reused process ID from an active workshop', {skip:process.platform!=='win32'}, async t => {
+    const {spawn} = require('node:child_process');
+    const {once} = require('node:events');
+    const {setTimeout:delay} = require('node:timers/promises');
+    const root = await temporary(t);
+    const file = path.join(root,'daemon.pid');
+    await fs.cp(path.resolve(__dirname,'../daemon'),path.join(root,'daemon'),{recursive:true});
+    const start = () => spawn(process.execPath,['daemon/theme_daemon.js'],{
+        cwd:root, windowsHide:true, stdio:'ignore', timeout:15000,
+        env:{...process.env, AGY_PORT_FILE:path.join(root,'port'), AGY_CONFIG_PATH:path.join(root,'config.json'),
+            AGY_ENABLE_MARKER:'', ANTIGRAVITY_SIDECAR_WEB_PORT:''}
+    });
+    // 让锁先于测试进程存在，模拟 Windows 把旧号码分给了其他进程。
+    await fs.writeFile(file,String(process.pid));
+    await fs.utimes(file,1,1);
+    const first = start();
+    try {
+        for (let i=0;i<100 && first.exitCode===null;i++) {
+            if (await fs.readFile(file,'utf8').catch(()=>'')===String(first.pid)) break;
+            await delay(80);
+        }
+        assert.equal(await fs.readFile(file,'utf8'),String(first.pid));
+        const second = start();
+        const [code] = await once(second,'exit');
+        assert.equal(code,0);
+        assert.equal(first.exitCode,null);
+        assert.equal(await fs.readFile(file,'utf8'),String(first.pid));
+    } finally {
+        if (first.exitCode===null && first.signalCode===null) {
+            const closed = once(first,'close');
+            first.kill();
+            await closed;
+        }
+    }
+});

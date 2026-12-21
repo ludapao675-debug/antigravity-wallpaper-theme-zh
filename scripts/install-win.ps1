@@ -73,8 +73,8 @@ if (-not $NoShortcut -or $RestoreLegacyShortcuts) {
         -not [version]::TryParse($info.FileVersion, [ref]$version) -or $version -lt [version]'2.36.0') {
         throw 'Select a Windows Antigravity 2.36.0 or newer executable.'
     }
-    if ($version.ToString(3) -notin @('2.36.0','2.40.0')) {
-        Write-Warning "This build targets Antigravity 2.36.0 and 2.40.0. Your $version host may have a different interface."
+    if ($version.ToString(3) -notin @('2.36.0','2.40.0','2.42.0')) {
+        Write-Warning "This build targets Antigravity 2.36.0, 2.40.0 and 2.42.0. Your $version host may have a different interface."
     }
 }
 if (-not (Test-Path -LiteralPath $payload -PathType Leaf)) {

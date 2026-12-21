@@ -2,11 +2,11 @@
 
 **陆大炮主题工坊**是陆大炮（[ludapao675-debug](https://github.com/ludapao675-debug)）主导开发的第三方 Windows 桌面插件。你可以在 Antigravity 里让照片按顺序轮换，把本地视频设为动态壁纸，或从一张图提取颜色，分别调整侧栏、输入框和聊天气泡。
 
-**[下载 Windows 预览版 0.1.0-rc3](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/download/v0.1.0-rc3/Ludapao-Theme-Workshop-0.1.0-rc3-Windows.zip)** · [版本说明和 SHA-256](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/tag/v0.1.0-rc3) · [反馈问题](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/issues)
+**[下载 Windows 预览版 0.1.0-rc4](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/download/v0.1.0-rc4/Ludapao-Theme-Workshop-0.1.0-rc4-Windows.zip)** · [版本说明和 SHA-256](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/tag/v0.1.0-rc4) · [反馈问题](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/issues)
 
 | 使用前确认 | 要求 |
 | --- | --- |
-| 适用程序 | Windows 版 Google Antigravity 桌面端。安装器最低要求 2.36.0，本版在 2.40.0 验证了侧栏入口和面板 |
+| 适用程序 | Windows 版 Google Antigravity 桌面端。安装器最低要求 2.36.0，已在 2.40.0 验证侧栏和面板，在 2.42.0 验证后台连接 |
 | 本机环境 | [Node.js](https://nodejs.org/) 22 或更高版本、[PowerShell](https://github.com/PowerShell/PowerShell/releases) 7 或更高版本 |
 | 打开工坊 | 从开始菜单启动 **Theme Workshop - Antigravity**，点击左侧「自定义主题」或按 `Alt + Shift + T` |
 | 可选软件 | 本地图片、视频和配色都可以独立使用。浏览 Steam 壁纸库才需要 Wallpaper Engine |
@@ -54,7 +54,7 @@ pwsh -NoProfile -File .\scripts\install-win.ps1 -AntigravityPath "D:\Apps\Antigr
 
 **更新 Antigravity 后插件显示 Added，侧边栏却没有入口？**
 
-Added 仅说明插件已登记。完全退出所有桌面端窗口，再从工坊专用快捷方式启动。2.40.0 改用了本机 HTTP 页面和 Plugins 导航，rc3 已适配这两处变化。仍然没有入口时，查看安装目录的 `daemon.log`，出现 `Theme attached to a verified desktop window` 表示已连接。反馈时附上版本和相关错误行，隐去个人路径及令牌。
+Added 仅说明插件已登记。完全退出所有桌面端窗口，再从工坊专用快捷方式启动。2.40.0 改用了本机 HTTP 页面和 Plugins 导航，rc3 已适配这两处变化。如果重启电脑后入口再次消失，请升级到 rc4。它会识别 Windows 复用旧进程号的情况。仍然没有入口时，查看安装目录的 `daemon.log`，出现 `Theme attached to a verified desktop window` 表示已连接。反馈时附上版本和相关错误行，隐去个人路径及令牌。
 
 **为什么切换按钮是灰色的？**
 
@@ -97,4 +97,4 @@ node --test tests/*.test.js
 
 **Ludapao Theme Workshop** is a community-built wallpaper and theme plugin for Google Antigravity on Windows. Rotate local photos, play MP4 or WebM backgrounds, extract a color palette from an image, and save typography and chat styles. Wallpaper Engine is optional.
 
-[Download the Windows preview](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/tag/v0.1.0-rc3), extract the ZIP, quit Antigravity and run `pwsh -NoProfile -File .\scripts\install-win.ps1` with Node.js 22+ and PowerShell 7 installed. Start **Theme Workshop - Antigravity** and press `Alt + Shift + T`. The workshop interface is in Chinese.
+[Download the Windows preview](https://github.com/ludapao675-debug/antigravity-wallpaper-theme-zh/releases/tag/v0.1.0-rc4), extract the ZIP, quit Antigravity and run `pwsh -NoProfile -File .\scripts\install-win.ps1` with Node.js 22+ and PowerShell 7 installed. Start **Theme Workshop - Antigravity** and press `Alt + Shift + T`. The workshop interface is in Chinese.

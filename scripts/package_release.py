@@ -11,7 +11,7 @@ from build_payload import ASSET_KEYS, DEFAULT_MAX_DIM, build_payload
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0-rc3"
+VERSION = "0.1.0-rc4"
 FILES = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
